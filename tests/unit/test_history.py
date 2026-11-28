@@ -53,6 +53,16 @@ class HistoryCleanTests(TestCase):
                 self.assertNotIn('Fixture9Value', result)
                 self.assertIn('[REDACTED:pii]', result)
 
+    def test_clean_redacts_url_userinfo_with_query_and_fragment_characters(self):
+        for separator in ('#', '?'):
+            value = 'pass' + 'word' + separator + 'Fixture9Tail'
+            text = 'https:' + '//' + 'user:' + value + chr(64) + 'host.invalid/path'
+            with self.subTest(separator=separator):
+                result = history._clean(text, [])
+                self.assertTrue(value not in result, 'userinfo value leaked')
+                self.assertTrue('Fixture9Tail' not in result, 'userinfo suffix leaked')
+                self.assertIn('[REDACTED:pii]', result)
+
     def test_clean_uses_shared_predicate_with_original_context(self):
         self.assertIs(history._code_at, intake._code_at)
         marker = chr(64) + 'unittest.' + 'skip'

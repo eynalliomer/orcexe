@@ -326,6 +326,45 @@ class RedactTests(unittest.TestCase):
         self.assertTrue(redact_text('https://token:Fake19pass@host.invalid/path?password=Fake19pass&ok=1') == 'https://token:[REDACTED:url_userinfo]@host.invalid/path?password=[REDACTED:assignment]&ok=1', 'URL boundaries')
         self.assertTrue(redact_text('Cookie:sid=Fake19pass; csrf=12') == 'Cookie:sid=[REDACTED:assignment]; csrf=[REDACTED:assignment]', 'Cookie names preserved')
 
+    def test_url_userinfo_with_query_and_fragment_characters(self):
+        for case, separator in enumerate(('#', '?')):
+            for extra_case, extra in enumerate(('', chr(64) + 'part')):
+                case_id = 2 * case + extra_case
+                value = 'pass' + 'word' + separator + 'Fixture9Tail' + extra
+                text = 'https:' + '//' + 'user:' + value + chr(64) + 'host.invalid/path'
+                output = redact_text(text)
+                self.assertTrue(value not in output, 'userinfo value case id %d' % case_id)
+                self.assertTrue('Fixture9Tail' not in output, 'userinfo suffix case id %d' % case_id)
+                self.assertTrue('[REDACTED:url_userinfo]' in output, 'userinfo marker case id %d' % case_id)
+                self.assertTrue(redact_text(output) == output, 'userinfo idempotence case id %d' % case_id)
+
+    def test_url_userinfo_does_not_extend_into_path(self):
+        local = 'fixture'
+        text = 'https:' + '//host/' + local + chr(64) + 'example.invalid'
+        self.assertTrue(redact_text(text) == text, 'URL path email unchanged')
+
+    def test_url_query_and_fragment_email_detection_is_not_exempted(self):
+        for case, boundary in enumerate(('?q=(', '#q=(')):
+            prefix = 'https:' + '//host' + boundary
+            text = prefix + 'fixture' + chr(64) + 'example.invalid'
+            self.assertTrue((len(prefix), len(text), 'email') in list(redact_module._detect(text)),
+                            'URL email exemption case id %d' % case)
+
+    def test_url_userinfo_preserves_strong_and_weak_guards(self):
+        for case, (userinfo, expected) in enumerate((('user:tiny', 'user:[REDACTED:url_userinfo]'),
+                                   ('tiny', 'tiny'),
+                                   ('Fixture9Value', '[REDACTED:url_userinfo]'),
+                                   ('user:1234', 'user:1234'))):
+            text = 'https:' + '//' + userinfo + chr(64) + 'host.invalid/path'
+            self.assertTrue(redact_text(text) == 'https:' + '//' + expected + chr(64) + 'host.invalid/path',
+                            'userinfo classification or guard case id %d' % case)
+
+    def test_url_userinfo_stops_at_delimiters(self):
+        for case, boundary in enumerate(('/', ' ', '\t', '\n', '"', "'", '<', '>')):
+            text = 'https:' + '//host' + boundary + 'fixture' + chr(64) + 'example.invalid'
+            self.assertTrue(not any(kind == 'url_userinfo' for _, _, kind in redact_module._carriers(text)),
+                            'userinfo delimiter case id %d' % case)
+
     def test_private_blocks_truncated_orphan_and_public(self):
         for case, label in enumerate(('PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK', 'SSH2 ENCRYPTED PRIVATE KEY')):
             for tail in ('', '\n\nprivate remainder', '\n-----END ' + label.lower() + '-----'):

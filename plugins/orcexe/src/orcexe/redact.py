@@ -164,6 +164,8 @@ _VALUE = re.compile(r'''"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|
 _PLAIN = re.compile(r'''[^\s,;&<>"'`]+''')
 _LINE = re.compile(r'[^\r\n]*')
 _URL_AUTHORITY = re.compile(r'''\b[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s/?#"'<>]+''')
+# Userinfo may contain query/fragment punctuation before its final at sign.
+_URL_USERINFO = re.compile(r'''\b[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s/"'<>]+''')
 _URL_FULL = re.compile(r'''\b[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s"'<>]+''')
 _QUERY_NAME = re.compile(r'[A-Za-z0-9_.-]+')
 _QUERY = re.compile(r'''(?:[?&#;]|&amp;)([A-Za-z0-9_.-]+)=([^\s&#;"'<>]*)''')
@@ -420,7 +422,7 @@ def _assignments(text):
 
 
 def _carriers(text):
-    for match in _URL_AUTHORITY.finditer(text):
+    for match in _URL_USERINFO.finditer(text):
         start = text.find('://', match.start(), match.end()) + 3
         end = text.rfind('@', start, match.end())
         if end < 0:
