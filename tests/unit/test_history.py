@@ -35,6 +35,22 @@ class HistoryCleanTests(TestCase):
                     with self.subTest(module=module, suffix=suffix, left=left):
                         self.assertEqual(history._clean(text, []), text)
 
+    def test_clean_preserves_string_concatenated_code_markers(self):
+        for quote in ("'", '"', '`'):
+            text = quote + chr(64) + 'unittest.' + quote + " + 'skip'"
+            with self.subTest(quote=quote):
+                self.assertEqual(history._clean(text, []), text)
+
+    def test_clean_still_redacts_word_prefixed_addresses_with_closing_quotes(self):
+        for local in ('fixture', 'x', '1', '_', 'x"fixture'):
+            for quote in ("'", '"', '`'):
+                address = local + chr(64) + 'example.invalid.'
+                text = address + quote + " + 'skip'"
+                with self.subTest(local=local, quote=quote):
+                    result = history._clean(text, [])
+                    self.assertNotIn(address, result)
+                    self.assertIn('[REDACTED:pii]', result)
+
     def test_clean_still_redacts_addresses_with_punctuation(self):
         for ending in ('', '+', '-', "'", '`'):
             address = 'fixture' + ending + chr(64) + 'example.invalid'

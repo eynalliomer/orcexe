@@ -567,7 +567,7 @@ def _security(path, text):
     return hooks, mcp
 
 
-_CODE_NAME = re.compile(r'[A-Za-z_]\w*\.[A-Za-z_]')
+_CODE_NAME = re.compile(r'[A-Za-z_]\w*\.(?:[A-Za-z_]|[\'"`])')
 _AT_SIGN = re.compile('@')
 
 

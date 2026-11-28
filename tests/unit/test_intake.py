@@ -54,6 +54,29 @@ class CleanTests(TestCase):
                     with self.subTest(module=module, suffix=suffix, left=left):
                         self.assertEqual(intake._clean(text), text)
 
+    def test_clean_preserves_string_concatenated_code_markers(self):
+        for quote in ("'", '"', '`'):
+            text = quote + chr(64) + 'unittest.' + quote + " + 'skip'"
+            with self.subTest(quote=quote):
+                self.assertEqual(intake._clean(text), text)
+
+    def test_code_at_closing_quotes_preserve_context_restrictions(self):
+        for prefix in ('x', 'é', '1', '_', 'x"fixture', 'label:(', 'https:' + '//('):
+            for quote in ("'", '"', '`'):
+                text = prefix + chr(64) + 'unittest.' + quote
+                with self.subTest(prefix=prefix, quote=quote):
+                    self.assertFalse(intake._code_at(text, text.index(chr(64))))
+
+    def test_clean_still_redacts_word_prefixed_addresses_with_closing_quotes(self):
+        for local in ('fixture', 'x', '1', '_', 'x"fixture'):
+            for quote in ("'", '"', '`'):
+                address = local + chr(64) + 'example.invalid.'
+                text = address + quote + " + 'skip'"
+                with self.subTest(local=local, quote=quote):
+                    result = intake._clean(text)
+                    self.assertNotIn(address, result)
+                    self.assertIn('[REDACTED:pii]', result)
+
     def test_clean_still_redacts_addresses_with_punctuation(self):
         for ending in ('', '+', '-', "'", '`', "''", '``'):
             address = 'fixture' + ending + chr(64) + 'example.invalid'
