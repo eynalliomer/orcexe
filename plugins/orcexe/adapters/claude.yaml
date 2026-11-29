@@ -36,7 +36,13 @@ exec:
   requires_git_repo: false
   effort: {mode: flag, values: [low, medium, high, xhigh, max], model_dependent: true}
   profiles:
-    write: {extra: [--permission-mode, acceptEdits, --disallowedTools, 'Bash,WebFetch,WebSearch']}
+    # T92 provenance: Claude Code 2.1.331, local --version/--help rechecked 2026-11-29.
+    # Help lines (wrapped):
+    # --allowedTools, --allowed-tools <tools...>
+    # Comma or space-separated list of tool names to allow (e.g. "Bash(git *) Edit")
+    # --disallowedTools, --disallowed-tools <tools...>
+    # Comma or space-separated list of tool names to deny (e.g. "Bash(git *) Edit")
+    write: {extra: [--permission-mode, acceptEdits, --allowedTools, 'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)', --disallowedTools, 'WebFetch,WebSearch']}
     # Plan mode alone permits Bash; explicitly deny execution and web tools.
     review: {extra: [--permission-mode, plan, --disallowedTools, 'Bash,WebFetch,WebSearch'], read_only: true}
     # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.

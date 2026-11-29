@@ -40,7 +40,9 @@ class ClaudeAdapterTests(GitFixture):
 
     def test_exact_argv_order_for_both_profiles(self):
         for profile, extra in (
-                ('write', ['--permission-mode', 'acceptEdits', '--disallowedTools', 'Bash,WebFetch,WebSearch']),
+                ('write', ['--permission-mode', 'acceptEdits', '--allowedTools',
+                    'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)',
+                    '--disallowedTools', 'WebFetch,WebSearch']),
                 ('review', ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch']),
                 ('manager', ['--permission-mode', 'plan', '--restricted', '--safe-mode', '--tools', 'Read,Glob,Grep'])):
             with self.subTest(profile=profile):
@@ -54,7 +56,21 @@ class ClaudeAdapterTests(GitFixture):
                 self.assertEqual(argv, ['-p', prompt, '--output-format', 'stream-json', '--verbose',
                     '--model', req.model, '--effort', req.effort, '--no-session-persistence',
                     '--strict-mcp-config', '--include-hook-events', '--add-dir', str(Path(req.run_dir) / 'brief'), *extra])
+                if profile == 'write':
+                    self.assertEqual(argv[argv.index('--allowedTools') + 1],
+                        'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)')
+                    self.assertNotIn('Bash', argv[argv.index('--disallowedTools') + 1].split(','))
+                elif profile == 'review':
+                    self.assertEqual(argv[-4:],
+                        ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
         self.assertEqual(self.adapter().manifest.evidence('exec.argv'), 'Y')
+
+    def test_review_and_manager_profile_lines_are_unchanged(self):
+        lines = MANIFEST.read_bytes().splitlines(keepends=True)
+        self.assertIn(b"    review: {extra: [--permission-mode, plan, --disallowedTools, "
+            b"'Bash,WebFetch,WebSearch'], read_only: true}\n", lines)
+        self.assertIn(b"    manager: {extra: [--permission-mode, plan, --restricted, --safe-mode, "
+            b"--tools, 'Read,Glob,Grep'], read_only: true}\n", lines)
 
     def test_probe_allowlist_and_honest_models(self):
         adapter = self.adapter()
