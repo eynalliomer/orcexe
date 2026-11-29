@@ -691,13 +691,13 @@ class TaskTests(TaskFixture):
     def test_gate_checks_immutable_own_copy_and_cleans_it_up(self):
         original = gate_lite._project
         copies = []
-        def project(commands, checkout, *args):
+        def project(commands, checkout, *args, **kwargs):
             copies.append(checkout)
             self.assertNotEqual(str(checkout), self.requests[-1].workdir)
             self.assertFalse((checkout / '.git').exists())
             self.assertEqual((checkout / 'src/app.py').read_text(), APP.replace('1', '2'))
             self.assertEqual((checkout / 'tests/test_app.py').read_text(), TEST.replace('1', '2'))
-            return original(commands, checkout, *args)
+            return original(commands, checkout, *args, **kwargs)
         with mock.patch.object(gate_lite, '_project', side_effect=project):
             code, result, _ = self.invoke()
         self.assertEqual((code, result['state']), (0, 'gate_passed'), result)

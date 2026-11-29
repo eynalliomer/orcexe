@@ -885,11 +885,15 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                 l1_reason = 'isolation_unavailable'
                 l1_accepted = False
             reason = failed['id'] if failed else l1_reason
-            if failed is not None and failed['id'] == 'run_status' and result['status'] == 'timeout':
+            gate_timeout = (contract['lane'] in ('standard', 'risky') and failed is not None
+                            and failed['id'] == 'project_checks' and failed.get('timeout') is True)
+            if gate_timeout:
+                reason = 'timeout'
+            elif failed is not None and failed['id'] == 'run_status' and result['status'] == 'timeout':
                 # Executor timeouts use the normal attempt/feedback budget, not an internal error.
                 reason = 'timeout'
             failure = None
-            if risky_lane and not passed and failed is not None and not risky.environmental(
+            if risky_lane and not passed and not gate_timeout and failed is not None and not risky.environmental(
                     result, failed, failure_stage.get(id(failed), 'gate')):
                 # T57 §3.5: (stage, check id, normalized message hash); environmental results excluded.
                 failure = risky.failure_class(failure_stage.get(id(failed), 'gate'),
@@ -900,6 +904,8 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                 event['failure_class'] = failure
             log.append('gate.passed' if passed else 'gate.failed', task_id, event)
             state = 'gate.passed' if passed else 'gate.failed'
+            if gate_timeout:
+                return finish('rejected', 'timeout')
             if passed and risky_lane and not (isolated != 'none' and l1_accepted and audit_ok
                                               and (summary.get('auditor') or {}).get('tree') == tree == observed['tree']):
                 # T57 §3.4: on the risky lane the ref and the landing command exist only for accepted.

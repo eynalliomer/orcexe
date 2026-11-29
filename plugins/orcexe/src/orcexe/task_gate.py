@@ -76,9 +76,11 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
     deadline = time.monotonic() + total_timeout_s
     cache_dir = None
 
-    def check(identifier, passed, detail):
+    def check(identifier, passed, detail, *, timeout=False):
         result['checks'].append(dict(id=identifier, status='pass' if passed else 'fail',
                                      detail=redact_text(detail)[:300]))
+        if not passed and timeout:
+            result['checks'][-1]['timeout'] = True
         if not passed:
             raise ValueError(identifier)
 
@@ -130,14 +132,15 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache_dir = Path(tempfile.mkdtemp(dir=str(cache))).resolve()
         checkout = gate_lite._checkout(repo_path, observed['tree'], cache_dir, {}, deadline)
+        timeouts = []
         try:
             # F5: python3/python commands run with the base commit's declared interpreter.
             status, detail = gate_lite._project(selected, checkout, directory / 'gate',
                                                 command_timeout_s, deadline, cache_dir,
-                                                repo_path, worktree.base_commit)
+                                                repo_path, worktree.base_commit, timeouts=timeouts)
         except gate_lite._ConfigError as error:
             status, detail = 'fail', 'invalid ' + str(error)
-        check('project_checks', status == 'pass', detail)
+        check('project_checks', status == 'pass', detail, timeout=status == 'fail' and bool(timeouts))
         result['verdict'] = 'passed'
     except ValueError:
         if not result['checks'] or result['checks'][-1]['status'] == 'pass':

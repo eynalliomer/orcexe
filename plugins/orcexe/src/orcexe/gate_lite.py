@@ -1083,7 +1083,9 @@ def project_log(directory, identifier):
     return _LOGS.get((str(Path(directory).resolve()), identifier))
 
 
-def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_path=None, base=None):
+def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_path=None, base=None,
+             *, timeouts=None):
+    """Keep the legacy result; optionally report deadline/process timeouts structurally."""
     if not commands:
         return "not_seen", "no_commands"
     env, _ = child_env()
@@ -1095,6 +1097,8 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
     for command in commands:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if timeouts is not None:
+                timeouts.append('total_timeout')
             return "fail", command.id + ": total_timeout"
         unavailable = python_unavailable(command.argv, interpreter)
         if unavailable:
@@ -1142,8 +1146,12 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
             observations.append(command.id + ": not_seen (zero_tests)")
             continue
         if time.monotonic() >= deadline:
+            if timeouts is not None:
+                timeouts.append('total_timeout')
             return "fail", command.id + ": total_timeout"
         if result.status != "exited" or result.returncode != 0 or result.pipes_held:
+            if result.status == "timeout" and timeouts is not None:
+                timeouts.append('command_timeout')
             return "fail", command.id + ": " + (
                 "timeout ({:g}s)".format(round(limit, 3)) if result.status == "timeout"
                 else result.status if result.status != "exited"
