@@ -24,10 +24,10 @@ EXIT_REASONS = {'completed': 0, 'partial': 1, 'interrupted': 130,
 
 
 def load_threshold(load_max=None):
-    """Disabled unless explicitly enabled; an invalid, set env value means 5."""
+    """Default to 5; explicit 0 disables waiting, and an invalid env value means 5."""
     value = os.environ.get('ORCEXE_LOAD_MAX') if load_max is None else load_max
     if value is None:
-        return 0.0
+        return 5.0
     try:
         threshold = float(value)
         if math.isfinite(threshold) and threshold >= 0:

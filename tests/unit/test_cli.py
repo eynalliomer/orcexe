@@ -130,7 +130,14 @@ class CliTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", "-m", "orcexe"] + list(args),
             cwd=str(PLUGIN / "src"), capture_output=True, text=True,
+            env=dict(os.environ, ORCEXE_LOAD_MAX="0"),
         )
+
+    def test_run_module_disables_load_wait(self):
+        with mock.patch.dict(os.environ, ORCEXE_LOAD_MAX="99"), \
+                mock.patch.object(subprocess, "run") as run:
+            self.run_module("version")
+        self.assertEqual(run.call_args.kwargs["env"]["ORCEXE_LOAD_MAX"], "0")
 
     def assert_version(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -168,7 +175,8 @@ class CliTests(unittest.TestCase):
             command = [str(LAUNCHER), "version"]
             if sys.platform == "win32":
                 command.insert(0, sys.executable)
-            result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
+            result = subprocess.run(command, cwd=directory, capture_output=True, text=True,
+                                    env=dict(os.environ, ORCEXE_LOAD_MAX="0"))
         self.assert_version(result)
 
     @unittest.skipIf(sys.platform == "win32", "Symlink launcher test requires POSIX")
@@ -178,6 +186,7 @@ class CliTests(unittest.TestCase):
             link.symlink_to(LAUNCHER)
             result = subprocess.run(
                 [str(link), "version"], cwd=directory, capture_output=True, text=True,
+                env=dict(os.environ, ORCEXE_LOAD_MAX="0"),
             )
         self.assert_version(result)
 

@@ -305,6 +305,7 @@ def _environment(base):
                HOME=str(home), USERPROFILE=str(home), TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp),
                CODEX_HOME=str(base / 'codex-home'), CLAUDE_CONFIG_DIR=str(home / '.claude'),
                CURSOR_CONFIG_DIR=str(home / '.cursor'), ORCEXE_STATE_DIR=str(home / 'state'),
+               ORCEXE_LOAD_MAX='0',
                XDG_CACHE_HOME=str(home / '.cache'), XDG_CONFIG_HOME=str(home / '.config'),
                GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
                GIT_TERMINAL_PROMPT='0', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(SOURCE))

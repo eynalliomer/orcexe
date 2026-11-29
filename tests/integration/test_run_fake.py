@@ -33,7 +33,7 @@ class RunFakeTests(GitFixture):
         self.work = self.linked()
         self.brief = self.directory / "brief.md"
         self.brief.write_text("Private brief, never echo this.\n", encoding="utf-8")
-        self.env.update(CLAUDE_CONFIG_DIR=str(self.home / "claude"),
+        self.env.update(ORCEXE_LOAD_MAX="0", CLAUDE_CONFIG_DIR=str(self.home / "claude"),
                         CURSOR_CONFIG_DIR=str(self.home / "cursor"),
                         ORCEXE_STATE_DIR=str(self.home / "state"),
                         XDG_CACHE_HOME=str(self.home / "cache"),

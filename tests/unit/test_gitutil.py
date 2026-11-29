@@ -41,7 +41,7 @@ class GitFixture(unittest.TestCase):
         self.env.update(PATH=os.pathsep.join((str(Path(sys.executable).parent), os.defpath,
                            os.environ.get("PATH", ""))), HOME=str(self.home),
                         USERPROFILE=str(self.home), CODEX_HOME=str(self.directory / "codex-home"),
-                        XDG_CONFIG_HOME=str(self.home / ".config"),
+                        XDG_CONFIG_HOME=str(self.home / ".config"), ORCEXE_LOAD_MAX="0",
                         GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_CONFIG_SYSTEM=os.devnull, GIT_TERMINAL_PROMPT="0")
         self.git = git_environment(self.env, self.directory)
