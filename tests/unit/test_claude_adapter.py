@@ -41,7 +41,9 @@ class ClaudeAdapterTests(GitFixture):
     def test_exact_argv_order_for_both_profiles(self):
         for profile, extra in (
                 ('write', ['--permission-mode', 'acceptEdits', '--allowedTools',
-                    'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)',
+                    'Bash(python3 -m unittest:*),Bash(git status:*),'
+                    'Bash(git diff --no-ext-diff --no-textconv),'
+                    'Bash(git diff --no-ext-diff --no-textconv --stat)',
                     '--disallowedTools', 'WebFetch,WebSearch']),
                 ('review', ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch']),
                 ('manager', ['--permission-mode', 'plan', '--restricted', '--safe-mode', '--tools', 'Read,Glob,Grep'])):
@@ -58,12 +60,43 @@ class ClaudeAdapterTests(GitFixture):
                     '--strict-mcp-config', '--include-hook-events', '--add-dir', str(Path(req.run_dir) / 'brief'), *extra])
                 if profile == 'write':
                     self.assertEqual(argv[argv.index('--allowedTools') + 1],
-                        'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)')
+                        'Bash(python3 -m unittest:*),Bash(git status:*),'
+                        'Bash(git diff --no-ext-diff --no-textconv),'
+                        'Bash(git diff --no-ext-diff --no-textconv --stat)')
                     self.assertNotIn('Bash', argv[argv.index('--disallowedTools') + 1].split(','))
                 elif profile == 'review':
                     self.assertEqual(argv[-4:],
                         ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
         self.assertEqual(self.adapter().manifest.evidence('exec.argv'), 'Y')
+
+    def test_write_git_diff_entries_are_exact_and_disable_external_helpers(self):
+        extra = load_path(MANIFEST)['exec']['profiles']['write']['extra']
+        allowed = extra[extra.index('--allowedTools') + 1].split(',')
+        diffs = [entry for entry in allowed if entry.startswith('Bash(git diff')]
+        self.assertEqual(len(diffs), 2)
+        for entry in diffs:
+            with self.subTest(entry=entry):
+                self.assertNotIn('*', entry)
+                self.assertNotIn('--output', entry)
+                self.assertIn('--no-ext-diff', entry)
+                self.assertIn('--no-textconv', entry)
+        self.assertIn('Bash(python3 -m unittest:*)', allowed)
+        self.assertIn('Bash(git status:*)', allowed)
+        self.assertEqual(extra[extra.index('--disallowedTools') + 1], 'WebFetch,WebSearch')
+
+    def test_manifest_verification_and_forbidden_argv_are_unchanged(self):
+        raw = load_path(MANIFEST)
+        self.assertEqual(raw['min_version'], '2.1.310')
+        self.assertEqual(raw['verified_on'],
+            {'date': '2026-11-17', 'version': '2.1.310', 'os': 'macos-arm64'})
+        self.assertEqual(raw['exec']['forbidden_argv'],
+            ['--dangerously-skip-permissions', 'bypassPermissions', '--bare', '--plugin-url'])
+
+    def test_write_narrowing_comment_cites_existing_help_provenance(self):
+        self.assertIn(
+            '    # Write allow-list narrowing: exact git diff forms disable external diffs and textconv.\n'
+            '    # Uses --allowedTools syntax cited in the existing T92 Claude Code 2.1.331 help lines above.\n'
+            '    write:', MANIFEST.read_text())
 
     def test_review_and_manager_profile_lines_are_unchanged(self):
         lines = MANIFEST.read_bytes().splitlines(keepends=True)

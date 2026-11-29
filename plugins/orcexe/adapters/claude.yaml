@@ -42,7 +42,9 @@ exec:
     # Comma or space-separated list of tool names to allow (e.g. "Bash(git *) Edit")
     # --disallowedTools, --disallowed-tools <tools...>
     # Comma or space-separated list of tool names to deny (e.g. "Bash(git *) Edit")
-    write: {extra: [--permission-mode, acceptEdits, --allowedTools, 'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff:*)', --disallowedTools, 'WebFetch,WebSearch']}
+    # Write allow-list narrowing: exact git diff forms disable external diffs and textconv.
+    # Uses --allowedTools syntax cited in the existing T92 Claude Code 2.1.331 help lines above.
+    write: {extra: [--permission-mode, acceptEdits, --allowedTools, 'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff --no-ext-diff --no-textconv),Bash(git diff --no-ext-diff --no-textconv --stat)', --disallowedTools, 'WebFetch,WebSearch']}
     # Plan mode alone permits Bash; explicitly deny execution and web tools.
     review: {extra: [--permission-mode, plan, --disallowedTools, 'Bash,WebFetch,WebSearch'], read_only: true}
     # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.
