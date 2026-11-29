@@ -977,6 +977,14 @@ the base fails `diff_collect`; a retry whose own edits break the tree fails. Whe
 previous attempt failed in project checks, the feedback names the check and its
 detail and asks the executor to re-check the current files rather than rewrite them.
 A timed-out project check reports its limit, for example `unittest: timeout (600s)`.
+For standard/risky tasks, a gate project-check timeout is environmental: the task
+ends `rejected` with reason `timeout`, without counting toward `same_failure`.
+While attempts remain, `plan --run --resume` presents it as pending and retries
+within the frozen attempt budget.
+The load-aware wait is on by default for `task` and `plan --run`, with threshold 5
+for the 15-minute system load average. It waits before dispatch and before the gate,
+polling every 60 seconds for at most 30 minutes; platforms without load averages
+continue immediately. Disable it with `ORCEXE_LOAD_MAX=0` or `--load-max 0`.
 `do` has a single attempt and keeps failing `empty_diff` at `run_status`.
 
 Every code-executing project step, including candidate checks, L0 base counts and
@@ -1057,8 +1065,12 @@ exception-check contexts, and `raise`/`throw` in the test body count as checks.
 This includes Deno std assertions, XCTest `XCTAssert*`/`XCTFail` and Swift
 `#expect`/`#require`. Uncalled nested declarations and literal/comment text do
 not supply checks. Non-documentation edits require changed tests. Red-first
-proof overlays changed/added tests on a fresh base copy that must fail. Gate and
-red-first checkouts have the same absolute path shape, depth and `checkout` basename,
+proof overlays changed/added tests on a fresh base copy that must fail. As an
+exception, a non-empty test-only diff with at least one surviving file is allowed
+to pass `red_first_missing` with detail `tests_only` when base test results are
+known and show no behavioral failure. A real base failure retains
+`tests_fail_on_base`; unknown results remain `not_seen`. The other L0 checks still
+apply. Gate and red-first checkouts have the same absolute path shape, depth and `checkout` basename,
 with no `red`/`base` path markers. Importing a new, not-yet-existing symbol counts as
 red; this is accepted, known-weak evidence and does not prove behavioral coverage. L0 and L1
 failures share the three-attempt budget and supply feedback to the next attempt.
@@ -1135,7 +1147,7 @@ exit-2 diagnostics also appear on stderr as `not_seen: <reason>`.
 | `task_deferred` | 2 | The task is deferred by the latest plan decision; open it with `plan --approve PLAN_ID --open`. |
 | `task_running` | 1 | Another dispatch holds the repository lock. |
 | `task_unknown` | 2 | The task ID is absent from the approved plan. |
-| `timeout` | 1 | Executor timed out; the attempt is consumed and retried while budget remains, then the task is exhausted. |
+| `timeout` | 1 | Executor timed out; the attempt is consumed and retried while budget remains, then the task is exhausted. A standard/risky gate project-check timeout is environmental: rejected with reason `timeout`, excluded from `same_failure`, and pending for `plan --run --resume` while frozen attempts remain. |
 <!-- /task-exit-reasons -->
 
 Failure reasons above appear on stderr as `not_seen: <reason>`. Map, questions

@@ -1,3 +1,21 @@
+## Unreleased
+
+### T86 — Redact query/fragment email values while preserving URL structure and colon-bearing userinfo.
+
+### T85 — Allowlist safe Bash commands for Claude write executors.
+
+### T84 — Keep plan proposals stable.
+
+### T83 — Exclude runner leftovers from task snapshots.
+
+### T82 — Treat gate project-check timeouts as environmental and resumable within the attempt budget.
+
+### T81 — Load-aware wait is on by default (threshold 5); disable with ORCEXE_LOAD_MAX=0 or --load-max 0.
+
+### T80 — Recognize concatenated code markers.
+
+### T79 — Redact userinfo passwords containing '#' or '?'.
+
 ## 0.3.0 — 2026-11-25 (local; not tagged, not published)
 
 v0.3 adds the first real orchestration on this repository: real run A (T54)

@@ -158,7 +158,12 @@ _PRIVATE = re.compile(r'(?<!-)-{4,}[ \t]*(BEGIN|END)[ \t]+', re.I)
 _PRIVATE_LABEL = re.compile(r'[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?', re.I)
 _DASHES = re.compile(r'-{4,}')
 _BASE64_LINE = re.compile(r'[A-Za-z0-9+/]{4,}={0,2}')
-_EMAIL = re.compile(r"(?<![A-Za-z0-9.!#$%&'*+/=?^_`~@-])[A-Za-z0-9.!#$%&'*+=?^_`~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]+(?![A-Za-z0-9_-]|\.[A-Za-z0-9]|:[~A-Za-z0-9_.-]+/)")
+_EMAIL_LOCAL = re.compile(r"[A-Za-z0-9.!#$%&'*+=?^_`~-]+")
+_EMAIL_BODY = _EMAIL_LOCAL.pattern + r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]+(?![A-Za-z0-9_-]|\.[A-Za-z0-9]|:[~A-Za-z0-9_.-]+/)"
+_EMAIL = re.compile(r"(?<![A-Za-z0-9.!#$%&'*+/=?^_`~@-])" + _EMAIL_BODY)
+_URL_EMAIL = re.compile(_EMAIL_BODY)
+_URL_VALUE = re.compile(r'[^&;=]+')
+# Known gap: percent-encoded '%40' is not decoded for email detection.
 _HEADER = re.compile(r'''(?P<quote>["'`]?)(?<![\w.-])(?P<name>(?:(?:export|set)[ \t]+)?(?:\$env:|\$|--)?[A-Za-z0-9_][A-Za-z0-9_.-]*)(?P=quote)[ \t]*(?P<sep>:=|=>|=(?!=[ \t])|:(?![=:]))[ \t]*''')
 _VALUE = re.compile(r'''"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|`(?:\\[^\r\n]|[^`\\\r\n])*`''')
 _PLAIN = re.compile(r'''[^\s,;&<>"'`]+''')
@@ -432,6 +437,13 @@ def _carriers(text):
             start = colon + 1
             classification = 'strong'
         else:
+            if '?' in text[start:end] or '#' in text[start:end]:
+                # A later value's at sign is not the userinfo delimiter. Keep
+                # checking weak userinfo inside the actual authority instead.
+                authority = _URL_AUTHORITY.match(text, match.start())
+                end = text.rfind('@', start, authority.end()) if authority else -1
+                if end < 0:
+                    continue
             classification = 'weak'
         if _secret_value(text[start:end], classification):
             yield start, end, 'url_userinfo'
@@ -490,26 +502,76 @@ def _carriers(text):
                 yield a, b, 'assignment'
 
 
-def _detect(text):
+def _url_value_start(text, url):
+    authority = _URL_AUTHORITY.match(text, url.start())
+    start = authority.end() if authority else url.start()
+    userinfo = _URL_USERINFO.match(text, url.start())
+    if userinfo:
+        user_start = text.find('://', userinfo.start(), userinfo.end()) + 3
+        at = text.rfind('@', user_start, userinfo.end())
+        if at >= 0 and text.find(':', user_start, at) >= 0:
+            # T79 passwords can contain '?' and '#'; scan only after userinfo.
+            start = at + 1
+    boundaries = [index for index in (text.find('?', start, url.end()),
+                                      text.find('#', start, url.end())) if index >= 0]
+    return min(boundaries) + 1 if boundaries else -1
+
+
+def _url_emails(text):
+    for url in _URL_FULL.finditer(text):
+        start = _url_value_start(text, url)
+        if start < 0:
+            continue
+        for value in _URL_VALUE.finditer(text, start, url.end()):
+            part = value.group()
+            # No lookbehind into URL syntax. Try each local-part run once so
+            # invalid long values cannot cause a regex retry at every byte.
+            for local in _EMAIL_LOCAL.finditer(part):
+                email = _URL_EMAIL.match(part, local.start())
+                if email:
+                    yield value.start() + email.start(), value.start() + email.end(), 'email'
+
+
+def _detect(text, *, url_email_kind='email'):
     yield from _private_keys(text)
     yield from _providers(text)
     yield from _assignments(text)
     yield from _carriers(text)
+    for start, end, _ in _url_emails(text):
+        yield start, end, url_email_kind
     for match in _BEARER.finditer(text):
         if _guarded(match.group(1)):
             continue
         yield match.start(1), match.end(1), 'authorization'
     authorities = iter(_URL_AUTHORITY.finditer(text))
     authority = next(authorities, None)
+    urls = iter(_URL_FULL.finditer(text))
+    url = next(urls, None)
+    value_start = None
     for match in _EMAIL.finditer(text):
         while authority is not None and authority.end() <= match.start():
             authority = next(authorities, None)
         if authority is not None and authority.start() <= match.start() < authority.end():
             continue
-        yield match.start(), match.end(), 'email'
+        while url is not None and url.end() <= match.start():
+            url = next(urls, None)
+            value_start = None
+        start = match.start()
+        kind = 'email'
+        if url is not None and url.start() <= start < url.end():
+            if value_start is None:
+                value_start = _url_value_start(text, url)
+            if 0 <= value_start < match.end():
+                # The generic local-part grammar permits '=' and '&'. Keep a
+                # URL parameter's name/delimiters out of that email span too.
+                at = text.find('@', start, match.end())
+                start = max(start, value_start, *(text.rfind(c, start, at) + 1 for c in '&;='))
+                kind = url_email_kind
+        yield start, match.end(), kind
 
 
 _PRIORITY = {'private_key': 6, 'authorization': 4, 'url_userinfo': 3, 'assignment': 2, 'email': 1}
+_PRIORITY['pii'] = 1
 
 
 def _merged(spans):
@@ -573,7 +635,9 @@ def _redact_once(text: str) -> tuple:
         # quadratic cross product on already redacted large input.
         protected_spans = [(m.start(), m.end()) for m in protected]
         protected_starts = [p[0] for p in protected_spans]
-        for start, end, kind in _detect(view):
+        # Preserve the detector's email classification; URL values use the PII
+        # display marker without changing ordinary email replacements.
+        for start, end, kind in _detect(view, url_email_kind='pii'):
             if start >= end or view.startswith('[REDACTED:', start):
                 continue
             index = bisect_right(protected_starts, start) - 1
