@@ -36,15 +36,9 @@ exec:
   requires_git_repo: false
   effort: {mode: flag, values: [low, medium, high, xhigh, max], model_dependent: true}
   profiles:
-    # T92 provenance: Claude Code 2.1.331, local --version/--help rechecked 2026-11-29.
-    # Help lines (wrapped):
-    # --allowedTools, --allowed-tools <tools...>
-    # Comma or space-separated list of tool names to allow (e.g. "Bash(git *) Edit")
-    # --disallowedTools, --disallowed-tools <tools...>
-    # Comma or space-separated list of tool names to deny (e.g. "Bash(git *) Edit")
-    # Write allow-list narrowing: exact git diff forms disable external diffs and textconv.
-    # Uses --allowedTools syntax cited in the existing T92 Claude Code 2.1.331 help lines above.
-    write: {extra: [--permission-mode, acceptEdits, --allowedTools, 'Bash(python3 -m unittest:*),Bash(git status:*),Bash(git diff --no-ext-diff --no-textconv),Bash(git diff --no-ext-diff --no-textconv --stat)', --disallowedTools, 'WebFetch,WebSearch']}
+    # Bash is denied because the executor process has no OS sandbox and Claude Code's
+    # own Bash sandbox is unmeasured (a v0.4b research item).
+    write: {extra: [--permission-mode, acceptEdits, --disallowedTools, 'Bash,WebFetch,WebSearch']}
     # Plan mode alone permits Bash; explicitly deny execution and web tools.
     review: {extra: [--permission-mode, plan, --disallowedTools, 'Bash,WebFetch,WebSearch'], read_only: true}
     # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.

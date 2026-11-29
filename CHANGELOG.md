@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T87 — Claude executor Bash allowlist reverted: executor processes run outside orcexe's OS sandbox
+
 ### T86 — Redact query/fragment email values while preserving URL structure and colon-bearing userinfo.
 
 ### T85 — Allowlist safe Bash commands for Claude write executors.

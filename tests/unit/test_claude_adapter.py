@@ -40,11 +40,8 @@ class ClaudeAdapterTests(GitFixture):
 
     def test_exact_argv_order_for_both_profiles(self):
         for profile, extra in (
-                ('write', ['--permission-mode', 'acceptEdits', '--allowedTools',
-                    'Bash(python3 -m unittest:*),Bash(git status:*),'
-                    'Bash(git diff --no-ext-diff --no-textconv),'
-                    'Bash(git diff --no-ext-diff --no-textconv --stat)',
-                    '--disallowedTools', 'WebFetch,WebSearch']),
+                ('write', ['--permission-mode', 'acceptEdits',
+                    '--disallowedTools', 'Bash,WebFetch,WebSearch']),
                 ('review', ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch']),
                 ('manager', ['--permission-mode', 'plan', '--restricted', '--safe-mode', '--tools', 'Read,Glob,Grep'])):
             with self.subTest(profile=profile):
@@ -59,30 +56,20 @@ class ClaudeAdapterTests(GitFixture):
                     '--model', req.model, '--effort', req.effort, '--no-session-persistence',
                     '--strict-mcp-config', '--include-hook-events', '--add-dir', str(Path(req.run_dir) / 'brief'), *extra])
                 if profile == 'write':
-                    self.assertEqual(argv[argv.index('--allowedTools') + 1],
-                        'Bash(python3 -m unittest:*),Bash(git status:*),'
-                        'Bash(git diff --no-ext-diff --no-textconv),'
-                        'Bash(git diff --no-ext-diff --no-textconv --stat)')
-                    self.assertNotIn('Bash', argv[argv.index('--disallowedTools') + 1].split(','))
+                    self.assertNotIn('--allowedTools', argv)
+                    self.assertNotIn('--allowed-tools', argv)
+                    self.assertIn('Bash', argv[argv.index('--disallowedTools') + 1].split(','))
                 elif profile == 'review':
                     self.assertEqual(argv[-4:],
                         ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
         self.assertEqual(self.adapter().manifest.evidence('exec.argv'), 'Y')
 
-    def test_write_git_diff_entries_are_exact_and_disable_external_helpers(self):
+    def test_write_profile_denies_bash_without_an_allowlist(self):
         extra = load_path(MANIFEST)['exec']['profiles']['write']['extra']
-        allowed = extra[extra.index('--allowedTools') + 1].split(',')
-        diffs = [entry for entry in allowed if entry.startswith('Bash(git diff')]
-        self.assertEqual(len(diffs), 2)
-        for entry in diffs:
-            with self.subTest(entry=entry):
-                self.assertNotIn('*', entry)
-                self.assertNotIn('--output', entry)
-                self.assertIn('--no-ext-diff', entry)
-                self.assertIn('--no-textconv', entry)
-        self.assertIn('Bash(python3 -m unittest:*)', allowed)
-        self.assertIn('Bash(git status:*)', allowed)
-        self.assertEqual(extra[extra.index('--disallowedTools') + 1], 'WebFetch,WebSearch')
+        self.assertEqual(extra,
+            ['--permission-mode', 'acceptEdits', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
+        self.assertNotIn('--allowedTools', extra)
+        self.assertNotIn('--allowed-tools', extra)
 
     def test_manifest_verification_and_forbidden_argv_are_unchanged(self):
         raw = load_path(MANIFEST)
@@ -92,11 +79,15 @@ class ClaudeAdapterTests(GitFixture):
         self.assertEqual(raw['exec']['forbidden_argv'],
             ['--dangerously-skip-permissions', 'bypassPermissions', '--bare', '--plugin-url'])
 
-    def test_write_narrowing_comment_cites_existing_help_provenance(self):
+    def test_write_comment_explains_bash_denial_and_keeps_manager_provenance(self):
+        text = MANIFEST.read_text()
         self.assertIn(
-            '    # Write allow-list narrowing: exact git diff forms disable external diffs and textconv.\n'
-            '    # Uses --allowedTools syntax cited in the existing T92 Claude Code 2.1.331 help lines above.\n'
-            '    write:', MANIFEST.read_text())
+            '    # Bash is denied because the executor process has no OS sandbox and Claude Code\'s\n'
+            '    # own Bash sandbox is unmeasured (a v0.4b research item).\n'
+            '    write:', text)
+        self.assertIn(
+            '    # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.\n',
+            text)
 
     def test_review_and_manager_profile_lines_are_unchanged(self):
         lines = MANIFEST.read_bytes().splitlines(keepends=True)

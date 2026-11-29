@@ -114,12 +114,28 @@ class QueryAtDocumentationTests(unittest.TestCase):
                         'release order case id 0')
         unreleased = changelog.split('## 0.3.0', 1)[0]
         entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
-        self.assertTrue(entries == ['T86', 'T85', 'T84', 'T83', 'T82', 'T81', 'T80', 'T79'],
+        required = ['T86', 'T85', 'T84', 'T83', 'T82', 'T81', 'T80', 'T79']
+        for case, entry in enumerate(required):
+            self.assertTrue(entry in entries, 'task entry presence case id %d' % case)
+        indices = [entries.index(entry) for entry in required]
+        self.assertTrue(all(left < right for left, right in zip(indices, indices[1:])),
                         'task entry order case id 0')
+        numbers = [int(entry[1:]) for entry in entries]
+        self.assertTrue(all(left > right for left, right in zip(numbers, numbers[1:])),
+                        'descending task numbers case id 0')
         source = (ROOT / 'plugins/orcexe/src/orcexe/redact.py').read_text()
         self.assertTrue(any('%40' in line and 'gap' in line.lower()
                             for line in source.splitlines() if line.lstrip().startswith('#')),
                         'encoded at gap case id 0')
+
+    def test_t87_is_the_first_unreleased_entry(self):
+        changelog = (ROOT / 'CHANGELOG.md').read_text()
+        unreleased = changelog.split('## Unreleased\n', 1)[1].split('\n## ', 1)[0]
+        headings = re.findall(r'^### .+$', unreleased, re.M)
+        self.assertTrue(bool(headings) and headings[0] ==
+                        '### T87 — Claude executor Bash allowlist reverted: '
+                        "executor processes run outside orcexe's OS sandbox",
+                        'Bash denial changelog case id 0')
 
     def test_reason_details_load_defaults_and_skill_size(self):
         for case, name in enumerate(('README.md', 'plugins/orcexe/skills/orcexe/SKILL.md')):
