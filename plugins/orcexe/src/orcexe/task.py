@@ -320,11 +320,12 @@ def _marks(rubric):
 
 @ledger.in_session
 def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resume=False, constraints=None,
-             _budget=None):
+             _budget=None, load_max=None, _load_probe=None):
     """Return a task.v1 summary plus an internal exit_code; never land or print.
 
     ``_budget`` (T61, plan runner only) is asked before every model call this task starts
     (executor, each L1 candidate, each auditor call); a refusal leaves the task interrupted.
+    ``_load_probe`` supplies wait's injectable loadavg/sleep/clock keyword hooks.
     """
     summary = dict(schema='orcexe.task.v1', task_id=task_id, plan_id=plan_id,
                    state='blocked', reason=None, attempts=0, contract_sha256=None,
@@ -401,6 +402,7 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
     try:
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('invalid_timeout')
+        threshold = planrun.load_threshold(load_max)
         explicit_repo = repo is not None
         try:
             repo_path = gitutil.resolve_repo_path(repo) if explicit_repo else Path.cwd().resolve()
@@ -638,6 +640,9 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                 tried.append(chosen['model'])
 
         for attempt in range(start + 1, contract['budget']['attempts'] + 1):
+            planrun.wait(threshold, 'start', log, task_id, plan_id, **(_load_probe or {}))
+            if received is not None:
+                raise do._Cancelled()
             start_call()
             contract = read_contract(contract_path, digest)
             run_id = dispatch_id + '-r' + str(attempt)
@@ -729,6 +734,9 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             # A later attempt in this worktree is gated on the cumulative tree:
             # finding the work already done (empty_diff) is not itself a failure.
             retry = attempt > start + 1
+            planrun.wait(threshold, 'gate', log, task_id, plan_id, **(_load_probe or {}))
+            if received is not None:
+                raise do._Cancelled()
             if contract['lane'] == 'fast':
                 classification = SimpleNamespace(targets=sorted({f['path'] for f in observed['files']}))
                 gate = gate_lite.gate(repo_path=main, worktree=wt, classification=classification,
@@ -985,7 +993,7 @@ def task_command(args):
     if getattr(args, 'approve_contract', None):
         return risky.approve_contract_command(args)
     result = run_task(args.plan, args.task, args.repo, timeout=args.timeout_min * 60,
-                      constraints=getattr(args, 'constraint', None))
+                      constraints=getattr(args, 'constraint', None), load_max=getattr(args, 'load_max', None))
     code = result.pop('exit_code')
     detail = result.pop('detail', None)
     clean = redact.redact_obj(result)

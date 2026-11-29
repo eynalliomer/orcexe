@@ -20,7 +20,7 @@ from orcexe.adapters import CodexAdapter
 
 
 class PlanRunTests(TaskFixture):
-    def invoke_plan(self, resume=False, before=None, accepted=True, identifier=None, run_statuses=()):
+    def invoke_plan(self, resume=False, before=None, accepted=True, identifier=None, run_statuses=(), extra_args=()):
         statuses = iter(run_statuses)
         def factory():
             adapter = CodexAdapter(env=self.env, kill_grace_s=.1)
@@ -42,6 +42,7 @@ class PlanRunTests(TaskFixture):
         arguments = ['plan', '--run', identifier or self.saved['plan_id'], '--repo', str(self.main), '--json']
         if resume:
             arguments.append('--resume')
+        arguments.extend(extra_args)
         with warnings.catch_warnings(), mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(task, 'CodexAdapter', side_effect=factory), \
                 mock.patch.object(isolation, 'evidence', return_value='seatbelt' if accepted else 'none'), \

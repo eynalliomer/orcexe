@@ -30,6 +30,16 @@ def _positive_int(value):
     raise argparse.ArgumentTypeError("must be a positive integer")
 
 
+def _load_max(value):
+    try:
+        result = float(value)
+        if math.isfinite(result) and result >= 0:
+            return result
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("load maximum must be finite and non-negative")
+
+
 def _task_ids(value):
     """T59: a comma-separated list of plan task ids, each once (T2 or T2,T5); ``none`` is empty."""
     if value == "none":
@@ -216,6 +226,8 @@ def main(argv=None):
     plan_action.add_argument("--approve", metavar="PLAN_ID")
     plan_action.add_argument("--run", metavar="PLAN_ID")
     plan_parser.add_argument("--resume", action="store_true")
+    plan_parser.add_argument("--load-max", type=_load_max, metavar="N",
+                             help="With --run: wait for 15-minute load below N (0 disables)")
     plan_parser.add_argument("--max-calls", type=_positive_int, metavar="N",
                              help="With --run: start at most N model calls in this invocation (T61)")
     plan_parser.add_argument("--max-minutes", type=_timeout, metavar="M",
@@ -238,6 +250,8 @@ def main(argv=None):
     task_parser.add_argument("--repo", default=None)
     task_parser.add_argument("--json", action="store_true")
     task_parser.add_argument("--timeout-min", type=_timeout, default=30)
+    task_parser.add_argument("--load-max", type=_load_max, metavar="N",
+                             help="Wait for 15-minute load below N (0 disables)")
     questions_parser = subcommands.add_parser("questions", help="Select up to four project decisions offline")
     questions_parser.add_argument("--repo", default=None)
     questions_parser.add_argument("--goal")
@@ -339,6 +353,8 @@ def main(argv=None):
     if args.command == "plan":
         if args.resume and args.run is None:
             parser.error("--resume requires --run")
+        if args.load_max is not None and args.run is None:
+            parser.error("--load-max requires --run")
         if (args.max_calls is not None or args.max_minutes is not None) and args.run is None:
             parser.error("--max-calls and --max-minutes require --run")
         if (args.defer is not None or args.open) and args.approve is None:

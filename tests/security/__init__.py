@@ -112,7 +112,7 @@ class SecurityFixture(unittest.TestCase):
             CODEX_HOME=str(self.home / ".codex"),
             CLAUDE_CONFIG_DIR=str(self.home / ".claude"),
             CURSOR_CONFIG_DIR=str(self.home / ".cursor"),
-            ORCEXE_STATE_DIR=str(self.home / ".cache/orcexe"),
+            ORCEXE_STATE_DIR=str(self.home / ".cache/orcexe"), ORCEXE_LOAD_MAX="0",
             XDG_CACHE_HOME=str(self.home / ".cache"),
             XDG_CONFIG_HOME=str(self.home / ".config"),
             PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_NOSYSTEM="1",

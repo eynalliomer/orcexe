@@ -1,6 +1,7 @@
 """Sequential approved-plan execution and ledger-derived, model-free status."""
 
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -20,6 +21,65 @@ EXIT_REASONS = {'completed': 0, 'partial': 1, 'interrupted': 130,
                 'dependency_failed': 1, 'lane_not_supported': 1,
                 'run_interrupted': 2, 'task_running': 2, 'internal_error': 70,
                 'ledger_corrupt': 2, 'ledger_head_mismatch': 2}
+
+
+def load_threshold(load_max=None):
+    """Disabled unless explicitly enabled; an invalid, set env value means 5."""
+    value = os.environ.get('ORCEXE_LOAD_MAX') if load_max is None else load_max
+    if value is None:
+        return 0.0
+    try:
+        threshold = float(value)
+        if math.isfinite(threshold) and threshold >= 0:
+            return threshold
+    except (TypeError, ValueError):
+        pass
+    return 5.0
+
+
+_LAZY_LOADAVG = object()
+
+
+def wait(threshold, phase, log, task_id, plan_id=None, *, loadavg=_LAZY_LOADAVG,
+         sleep=None, clock=None, poll_s=60, cap_s=1800):
+    """Wait at most cap_s for the 15-minute load; record only an actual wait.
+
+    Hooks are resolved only when enabled. Explicit loadavg=None models platforms
+    without getloadavg. The caller's _load_probe mapping supplies these hooks.
+    """
+    if threshold <= 0:
+        return
+    if loadavg is _LAZY_LOADAVG:
+        loadavg = getattr(os, 'getloadavg', None)
+    if loadavg is None:
+        return
+    sleep = time.sleep if sleep is None else sleep
+    clock = time.monotonic if clock is None else clock
+    load = loadavg()[2]
+    if load < threshold:
+        return
+    started = clock()
+    waited = False
+    try:
+        while load >= threshold:
+            remaining = cap_s - max(0, clock() - started)
+            if remaining <= 0:
+                break
+            waited = True
+            sleep(min(poll_s, remaining))
+            if clock() - started >= cap_s:
+                break
+            next_load = loadavg()[2]
+            if next_load < threshold:
+                break
+            load = next_load
+    finally:
+        if waited:
+            data = dict(phase=phase, load='%.2f' % load, threshold='%g' % threshold,
+                        waited_s=max(0, int(clock() - started)))
+            if plan_id is not None:
+                data['plan_id'] = plan_id
+            log.append('load_wait', task_id, data)
 
 
 class BudgetStop(Exception):
@@ -346,7 +406,8 @@ def _order(plan):
 
 
 @ledger.in_session
-def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes=None, _clock=time.monotonic):
+def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes=None, _clock=time.monotonic,
+             load_max=None, _load_probe=None):
     from orcexe import task
     result = dict(schema='orcexe.planrun.v1', plan_id=identifier, state='partial', tasks=[], land=None)
     # T61: without --max-calls/--max-minutes nothing is counted and the result is unchanged.
@@ -402,7 +463,8 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                 budget.reason = budget.refusal() or 'max_minutes'
                 break
             else:
-                outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget)
+                outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget,
+                                        load_max=load_max, _load_probe=_load_probe)
                 if outcome['reason'] == 'state_tampered':
                     # P2-2: never read (or dispatch dependants from) a ledger written during a run.
                     raise isolation.StateTampered()
@@ -491,7 +553,7 @@ def _print(result, code, json_output):
 
 def run_command(args):
     result, code = run_plan(args.run, args.repo, resume=args.resume, max_calls=getattr(args, 'max_calls', None),
-                            max_minutes=getattr(args, 'max_minutes', None))
+                            max_minutes=getattr(args, 'max_minutes', None), load_max=getattr(args, 'load_max', None))
     return _print(result, code, args.json)
 
 

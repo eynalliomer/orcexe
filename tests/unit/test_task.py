@@ -94,7 +94,7 @@ class TaskFixture(GitFixture):
             'runpy.run_path(' + repr(str(ROOT / 'tests/fixtures/fake-cli/codex'))
             + ', run_name="__main__")\n')
         wrapper.chmod(0o700)
-        self.env.update(ORCEXE_BIN_CODEX=str(wrapper),
+        self.env.update(ORCEXE_LOAD_MAX='0', ORCEXE_BIN_CODEX=str(wrapper),
                         ORCEXE_BIN_CLAUDE_CODE=str(self.directory / 'absent-claude'),
                         ORCEXE_BIN_CURSOR=str(self.directory / 'absent-cursor'), ORCEXE_STATE_DIR=str(self.home / 'state'),
                         PYTHONDONTWRITEBYTECODE='1')
@@ -126,7 +126,7 @@ class TaskFixture(GitFixture):
                          + '\n\nDispatch: ' + dispatch_id)
 
     def invoke(self, identifier=None, task_id='T1', before=None, after=None, json_output=True,
-               repo=None, timeout='0.5', run_statuses=()):
+               repo=None, timeout='0.5', run_statuses=(), extra_args=()):
         def factory():
             adapter = CodexAdapter(env=self.env, kill_grace_s=.1)
             real = adapter.run
@@ -150,6 +150,7 @@ class TaskFixture(GitFixture):
                      '--repo', str(repo or self.main), '--timeout-min', timeout]
         if json_output:
             arguments.append('--json')
+        arguments.extend(extra_args)
         with warnings.catch_warnings(), mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(task, 'CodexAdapter', side_effect=factory), \
                 redirect_stdout(out), redirect_stderr(err):

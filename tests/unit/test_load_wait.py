@@ -1,0 +1,279 @@
+"""Opt-in load throttling, with deterministic probes and clocks throughout."""
+
+import os
+import signal
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.unit import test_planrun
+from tests.unit.test_task import TaskFixture
+from tests.unit.test_planning import task as plan_task
+from orcexe import envfilter, gate_lite, ledger, planrun, task
+from orcexe.adapters import CodexAdapter
+
+
+class Probe:
+    def __init__(self, loads=(99,)):
+        self.now = 0
+        self.sleeps = []
+        self.loadavg = mock.Mock(side_effect=[(0, 0, value) for value in loads])
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def clock(self):
+        return self.now
+
+    def hooks(self):
+        return dict(loadavg=self.loadavg, sleep=self.sleep, clock=self.clock)
+
+
+class LoadWaitTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(os, 'getloadavg', create=True,
+                                  side_effect=AssertionError('real probe forbidden'))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_threshold_env_and_option_override(self):
+        for env, option, expected in [(None, None, 0), ('0', None, 0), ('2.5', None, 2.5),
+                                       ('8', 0, 0), ('0', 3.25, 3.25), (None, 1, 1)]:
+            with self.subTest(env=env, option=option), mock.patch.dict(
+                    os.environ, {} if env is None else {'ORCEXE_LOAD_MAX': env}, clear=True):
+                self.assertEqual(planrun.load_threshold(option), expected)
+
+    def test_invalid_set_env_uses_five(self):
+        for value in ('', 'bad', '-1', 'nan', 'inf', '-inf'):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {'ORCEXE_LOAD_MAX': value}, clear=True):
+                self.assertEqual(planrun.load_threshold(), 5)
+                self.assertEqual(planrun.load_threshold(0), 0)
+
+    def test_disabled_never_resolves_hooks(self):
+        log = mock.Mock()
+        for env in ({}, {'ORCEXE_LOAD_MAX': '0'}):
+            with mock.patch.dict(os.environ, env, clear=True):
+                planrun.wait(planrun.load_threshold(), 'start', log, 'T1')
+        log.append.assert_not_called()
+        os.getloadavg.assert_not_called()
+
+    def test_no_wait_under_threshold_uses_fifteen_minute_load(self):
+        probe, log = Probe((1.5,)), mock.Mock()
+        probe.loadavg.side_effect = [(99, 99, 1.5)]
+        planrun.wait(2, 'start', log, 'T1', **probe.hooks())
+        self.assertEqual(probe.sleeps, [])
+        log.append.assert_not_called()
+
+    def test_wait_at_threshold_then_proceed(self):
+        probe, log = Probe((2.5, 3, 2.49)), mock.Mock()
+        planrun.wait(2.5, 'gate', log, 'T1', 'p', **probe.hooks())
+        self.assertEqual(probe.sleeps, [60, 60])
+        log.append.assert_called_once_with('load_wait', 'T1', dict(
+            phase='gate', load='3.00', threshold='2.5', waited_s=120, plan_id='p'))
+
+    def test_cap_reached_after_thirty_minutes_total(self):
+        probe, log = Probe(), mock.Mock()
+        probe.loadavg.side_effect = None
+        probe.loadavg.return_value = (0, 0, 99)
+        planrun.wait(5, 'start', log, 'T1', **probe.hooks())
+        self.assertEqual(probe.sleeps, [60] * 30)
+        self.assertEqual(probe.now, 1800)
+        self.assertEqual(probe.loadavg.call_count, 30)
+        log.append.assert_called_once_with('load_wait', 'T1', dict(
+            phase='start', load='99.00', threshold='5', waited_s=1800))
+
+    def test_final_poll_is_clamped_to_remaining_cap(self):
+        probe, log = Probe((10, 10, 10)), mock.Mock()
+        planrun.wait(5, 'start', log, 'T1', poll_s=60, cap_s=125, **probe.hooks())
+        self.assertEqual(probe.sleeps, [60, 60, 5])
+        self.assertEqual(log.append.call_args.args[2]['waited_s'], 125)
+
+    def test_loadavg_none_is_silently_skipped(self):
+        log, sleep, clock = mock.Mock(), mock.Mock(), mock.Mock()
+        planrun.wait(5, 'start', log, 'T1', loadavg=None, sleep=sleep, clock=clock)
+        with mock.patch.object(os, 'getloadavg', None):
+            planrun.wait(5, 'gate', log, 'T1', sleep=sleep, clock=clock)
+        log.append.assert_not_called()
+        sleep.assert_not_called()
+        clock.assert_not_called()
+
+    def test_wait_event_is_registered_and_round_trips_without_floats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = ledger.Ledger(Path(directory) / 'ledger.jsonl', anchor=False)
+            for phase, plan_id in (('start', None), ('gate', 'p')):
+                probe = Probe((6.125, 0))
+                planrun.wait(5.5, phase, log, 'T1', plan_id, **probe.hooks())
+            records = list(log.records(event='load_wait'))
+            self.assertEqual([r['data']['phase'] for r in records], ['start', 'gate'])
+            self.assertEqual(records[0]['data'], dict(
+                phase='start', load='6.12', threshold='5.5', waited_s=60))
+            self.assertEqual(records[1]['data']['plan_id'], 'p')
+            self.assertTrue(log.verify()['ok'])
+
+    def test_project_command_environment_drops_load_max(self):
+        with mock.patch.dict(os.environ, {'PATH': '/example', 'ORCEXE_LOAD_MAX': '5'}, clear=True):
+            child, _ = envfilter.child_env()
+        self.assertNotIn('ORCEXE_LOAD_MAX', child)
+        self.assertEqual(child['PATH'], '/example')
+
+
+class LoadWaitCliTests(TaskFixture):
+    invoke_plan = test_planrun.PlanRunTests.invoke_plan
+
+    def setUp(self):
+        super().setUp()
+        self.saved = self.save([plan_task()])
+        self.actions.write_text('[{"README.md": "Updated documentation\\n"}]')
+        patch = mock.patch.object(os, 'getloadavg', create=True,
+                                  side_effect=AssertionError('real probe forbidden'))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_task_and_plan_cli_off_never_probe_sleep_or_record_wait(self):
+        probe = Probe()
+        real = task.run_task
+
+        def run(*args, **kwargs):
+            kwargs['_load_probe'] = probe.hooks()
+            return real(*args, **kwargs)
+
+        with mock.patch.object(os, 'getloadavg', return_value=(99, 99, 99)) as system_probe, \
+                mock.patch.object(task, 'run_task', side_effect=run):
+            for env, extra in ((None, ()), ('0', ()), ('99', ('--load-max', '0'))):
+                for command in (self.invoke, self.invoke_plan):
+                    with self.subTest(env=env, command=command.__name__):
+                        # A fresh approved task each time, so both boundaries are reached.
+                        key = 'T' + str(len(self.requests) + 1)
+                        self.saved = self.save([plan_task(key)])
+                        if env is None:
+                            self.env.pop('ORCEXE_LOAD_MAX', None)
+                        else:
+                            self.env['ORCEXE_LOAD_MAX'] = env
+                        options = dict(extra_args=extra)
+                        if command == self.invoke:
+                            options['task_id'] = key
+                        code, result, error = command(**options)
+                        if command == self.invoke:
+                            self.assertEqual(result['state'], self.accepted_state, (result, error))
+                        else:
+                            self.assertEqual((code, result['state']), (0, 'completed'), (result, error))
+                        self.assertEqual(len(self.requests), int(key[1:]))
+            system_probe.assert_not_called()
+        probe.loadavg.assert_not_called()
+        self.assertEqual(probe.sleeps, [])
+        self.assertEqual(list(self.log().records(event='load_wait')), [])
+
+    def test_env_enables_wait_and_invalid_env_uses_five(self):
+        real = task.run_task
+        for key, value, threshold in (('T1', '2.25', '2.25'), ('T2', 'invalid', '5')):
+            with self.subTest(value=value):
+                self.saved = self.save([plan_task(key)])
+                self.env['ORCEXE_LOAD_MAX'] = value
+                probe = Probe((8, 0, 8, 0))
+
+                def run(*args, **kwargs):
+                    return real(*args, **dict(kwargs, _load_probe=probe.hooks()))
+
+                with mock.patch.object(task, 'run_task', side_effect=run):
+                    _, result, _ = self.invoke(task_id=key)
+                self.assertEqual(result['state'], self.accepted_state, result)
+                waits = [r['data'] for r in self.log().records(task=key, event='load_wait')]
+                self.assertEqual([w['threshold'] for w in waits], [threshold, threshold])
+                self.assertEqual(probe.sleeps, [60, 60])
+
+    def test_each_attempt_waits_before_start_and_gate_without_spending_calls(self):
+        probe = Probe((8, 0) * 4)
+        budget = planrun.Budget(max_calls=2, clock=probe.clock)
+        real = task.run_task
+        boundaries = []
+
+        def sleep(seconds):
+            boundaries.append((len(list(self.log().records(event='attempt.started'))),
+                               len(list(self.log().records(event='attempt.ended'))), budget.calls))
+            probe.sleep(seconds)
+
+        def run(*args, **kwargs):
+            kwargs.update(_load_probe=dict(probe.hooks(), sleep=sleep), _budget=budget)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(task, 'run_task', side_effect=run):
+            code, result, _ = self.invoke(extra_args=('--load-max', '5.5'), run_statuses=('timeout',))
+        self.assertIn(code, (0, 1), result)
+        self.assertEqual(result['attempts'], 2, result)
+        self.assertEqual(boundaries, [(0, 0, 0), (1, 1, 1), (1, 1, 1), (2, 2, 2)])
+        waits = [r['data'] for r in self.log().records(event='load_wait')]
+        self.assertEqual([w['phase'] for w in waits], ['start', 'gate'] * 2)
+        self.assertTrue(all(w['plan_id'] == self.saved['plan_id'] and w['waited_s'] == 60 for w in waits))
+        self.assertEqual(budget.calls, 2)
+
+    def test_cancellation_during_start_wait_prevents_attempt_and_call_charge(self):
+        probe = Probe((8,))
+        budget = planrun.Budget(max_calls=1, clock=probe.clock)
+        real = task.run_task
+
+        def sleep(seconds):
+            probe.sleep(seconds)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        def run(*args, **kwargs):
+            kwargs.update(_load_probe=dict(probe.hooks(), sleep=sleep), _budget=budget)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(task, 'run_task', side_effect=run):
+            code, result, _ = self.invoke(extra_args=('--load-max', '5'))
+        self.assertEqual((code, result['state'], result['attempts']), (130, 'interrupted', 0), result)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(budget.calls, 0)
+        self.assertEqual(list(self.log().records(event='attempt.started')), [])
+        self.assertEqual([r['data']['phase'] for r in self.log().records(event='load_wait')], ['start'])
+
+    def test_cancellation_received_during_gate_wait_prevents_gate(self):
+        probe = Probe((0, 8, 0))
+        real = task.run_task
+
+        def sleep(seconds):
+            probe.sleep(seconds)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        def run(*args, **kwargs):
+            kwargs['_load_probe'] = dict(probe.hooks(), sleep=sleep)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(task, 'run_task', side_effect=run), \
+                mock.patch.object(CodexAdapter, 'cancel', return_value=True), \
+                mock.patch.object(gate_lite, 'gate', side_effect=AssertionError('gate after cancellation')) as gate:
+            code, result, _ = self.invoke(extra_args=('--load-max', '5'))
+        self.assertEqual((code, result['state'], result['reason']), (130, 'interrupted', 'cancelled'), result)
+        gate.assert_not_called()
+        self.assertEqual([r['data']['phase'] for r in self.log().records(event='load_wait')], ['gate'])
+
+    def test_plan_passes_option_and_probe_to_every_task_including_resume(self):
+        self.saved = self.save([plan_task(), plan_task('T2', depends_on=['T1'])])
+        self.actions.write_text('[{"README.md": "First\\n"}, {"README.md": "Second\\n"}]')
+        probe = Probe((0,) * 10)
+        hooks = probe.hooks()
+        real_plan, real_task = planrun.run_plan, task.run_task
+        forwarded = []
+
+        def run_plan(*args, **kwargs):
+            return real_plan(*args, _load_probe=hooks, **kwargs)
+
+        def run_task(*args, **kwargs):
+            forwarded.append((args[1], kwargs['load_max'], kwargs['_load_probe'], kwargs['_resume']))
+            return real_task(*args, **kwargs)
+
+        def interrupt(request):
+            os.kill(os.getpid(), signal.SIGINT)
+
+        with mock.patch.object(planrun, 'run_plan', side_effect=run_plan), \
+                mock.patch.object(task, 'run_task', side_effect=run_task):
+            self.assertEqual(self.invoke_plan(before=interrupt, extra_args=('--load-max', '2.5'))[0], 130)
+            code, result, _ = self.invoke_plan(resume=True, extra_args=('--load-max', '2.5'))
+        self.assertEqual((code, result['state']), (0, 'completed'), result)
+        self.assertEqual([(key, value, resume) for key, value, _, resume in forwarded],
+                         [('T1', 2.5, False), ('T1', 2.5, True), ('T2', 2.5, True)])
+        self.assertTrue(all(actual is hooks for _, _, actual, _ in forwarded))
+        self.assertEqual(probe.loadavg.call_count, 5)
+        self.assertEqual(probe.sleeps, [])

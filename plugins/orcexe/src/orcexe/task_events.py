@@ -23,8 +23,11 @@ def register(ledger):
     ledger._ENUMS['isolation'] = frozenset(('seatbelt', 'bwrap', 'none'))
     # K17: why this evaluator may judge the executor's work (risky lanes refuse same_family).
     ledger._ENUMS['l1_basis'] = frozenset(('cross_family', 'cursor_read_only', 'same_family'))
+    ledger._ENUMS['load_phase'] = frozenset(('start', 'gate'))
     ledger._SHAPES['gate.result'] = _OptionalShape(ledger._SHAPES['gate.result'], isolation='isolation')
     ledger._SHAPES.update({
+        'load_wait': _OptionalShape(dict(phase='load_phase', load='text', threshold='text', waited_s='counter'),
+                                    plan_id='text'),
         # T60: a risky contract also binds its approval hash and the chain tip it froze on.
         'contract.frozen': _OptionalShape(dict(plan_id='text', contract_sha256='sha256', path='text', head='text'),
                                           approval_sha256='sha256', base='text'),

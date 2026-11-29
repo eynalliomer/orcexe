@@ -21,6 +21,25 @@ from orcexe import exitcodes, gitutil
 
 
 class CliTests(unittest.TestCase):
+    def test_task_and_plan_load_max_parsing(self):
+        from orcexe import cli
+        commands = ((['task', '--plan', 'p', '--task', 'T1'], 'orcexe.task.task_command'),
+                    (['plan', '--run', 'p'], 'orcexe.planrun.run_command'),
+                    (['plan', '--run', 'p', '--resume'], 'orcexe.planrun.run_command'))
+        for arguments, target in commands:
+            for option, expected in (([], None), (['--load-max', '0'], 0), (['--load-max', '2.5'], 2.5)):
+                with self.subTest(arguments=arguments, option=option), mock.patch(target, return_value=0) as run:
+                    self.assertEqual(cli.main(arguments + option), 0)
+                    self.assertEqual(run.call_args.args[0].load_max, expected)
+            for invalid in ('-1', 'nan', 'inf', 'bad'):
+                with self.subTest(arguments=arguments, invalid=invalid), \
+                        mock.patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
+                    cli.main(arguments + ['--load-max', invalid])
+                self.assertEqual(error.exception.code, 2)
+        with mock.patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
+            cli.main(['plan', '--goal', 'example', '--load-max', '5'])
+        self.assertEqual(error.exception.code, 2)
+
     def test_run_parsing_defaults_and_overrides(self):
         from orcexe import cli
         required = ["run", "--tool", "codex", "--model", "model", "--effort", "low",
