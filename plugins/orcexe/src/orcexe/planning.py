@@ -960,7 +960,8 @@ def _plan_command(args):
         else:
             failure, step = 'questions_invalid', 'read_map'
             try:
-                project = fsio.read_json(directory / 'project-map.json')
+                map_bytes = (directory / 'project-map.json').read_bytes()
+                project = json.loads(map_bytes.decode('utf-8'))
             except FileNotFoundError:
                 raise ValueError('map_missing')
             if project.get('intake_sha') != head:
@@ -988,8 +989,32 @@ def _plan_command(args):
                 failure, step = 'write_failed', 'publish_questions'
                 fsio.atomic_write_json(directory / 'form.json', form, mode=0o600)
                 raise ValueError('questions_pending')
-            failure, step = 'internal_error', 'build_brief'
+            # Bind the original input bytes: cleaning may erase differences in a goal,
+            # and a map can change without moving HEAD.
+            goal_sha256 = hashlib.sha256(args.goal.encode('utf-8')).hexdigest()
+            map_sha256 = hashlib.sha256(map_bytes).hexdigest()
             used = {a['id'] for a in form['assumptions'] if a['reason'] == 'decided'}
+            try:
+                proposed = intake._json((directory / 'plan.json').read_text(encoding='utf-8'))
+                if (proposed.get('schema') == 'orcexe.plan.v1' and proposed.get('status') == 'proposed'
+                        and proposed.get('goal') == form['goal'] and proposed.get('head') == head
+                        and proposed.get('goal_sha256') == goal_sha256
+                        and proposed.get('map_sha256') == map_sha256
+                        and proposed.get('assumptions') == form['assumptions']
+                        and proposed.get('decisions') == sorted(used)
+                        and proposed.get('classifier') == classify.CLASSIFIER_VERSION):
+                    # A proposal rejected by today's approval rules must be replaceable.
+                    validate_approval(proposed, directory, repo, head)
+                    if any(('lane_note' in task) != (task['lane'] not in SUPPORTED_LANES)
+                           for task in proposed['tasks']):
+                        raise ValueError('plan_stale')
+                    output = json.dumps(proposed, ensure_ascii=False) if args.json else render(proposed)
+                    print(output)
+                    print('already_proposed: ' + proposed['plan_id'], file=sys.stderr)
+                    return EXIT_REASONS['proposed']
+            except (OSError, ValueError, UnicodeError, TypeError, KeyError, AttributeError, RecursionError):
+                pass  # An absent, unreadable, or invalid proposal is not reusable.
+            failure, step = 'internal_error', 'build_brief'
             latest = {d['question_id']: d for d in decisions if d['question_id'] in used}
             brief = build_brief(form['goal'], project, form, [latest[k] for k in sorted(latest)])
             main = Path(gitutil.main_worktree(repo))
@@ -1039,7 +1064,8 @@ def _plan_command(args):
             step = 'build_plan'
             # Recorded (and bound by content_sha256); checked at dispatch by T59.
             result = dict(schema='orcexe.plan.v1', head=head, classifier=classify.CLASSIFIER_VERSION,
-                          goal=form['goal'], status='proposed', decisions=sorted(used),
+                          goal=form['goal'], goal_sha256=goal_sha256, map_sha256=map_sha256,
+                          status='proposed', decisions=sorted(used),
                           assumptions=form['assumptions'], tasks=tasks)
             result['content_sha256'] = content_sha256(result)
             result['plan_id'] = plan_id(result['content_sha256'])

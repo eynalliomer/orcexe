@@ -1,6 +1,7 @@
 """Offline P1–P3 and approval contract, using only fake CLI wrappers."""
 from contextlib import redirect_stderr, redirect_stdout
 import copy
+import hashlib
 import io
 import json
 import os
@@ -385,10 +386,186 @@ class PlanCLI(GitFixture):
             self.assertIn(expected, brief)
         self.assertNotIn(str(self.main), brief)
         self.assertNotIn('DIRTY', brief)
-        second = self.proposed()
+        before = self.snapshot()
+        from orcexe import current_state, ledger
+        ledger_before = ledger.default_path(self.main).read_bytes()
+        summary_before = (self.state / 'current-state.md').read_bytes()
+        with mock.patch.object(route, 'gather_access') as access, \
+                mock.patch.object(mapping, 'manager_run') as run, \
+                mock.patch.object(planning, '_propose') as propose, \
+                mock.patch.object(current_state, 'write') as write:
+            code, out, err = self.invoke('--goal', 'Fix 1 typo in README.md')
+        self.assertEqual((code, err), (0, 'already_proposed: ' + first['plan_id'] + '\n'))
+        self.assertEqual(out, json.dumps(first, ensure_ascii=False) + '\n')
+        second = json.loads(out)
+        access.assert_not_called()
+        run.assert_not_called()
+        propose.assert_not_called()
+        write.assert_not_called()
+        self.assertEqual(len(self.model_calls()), 1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(ledger.default_path(self.main).read_bytes(), ledger_before)
+        self.assertEqual((self.state / 'current-state.md').read_bytes(), summary_before)
         self.assertEqual(first.pop('plan_id'), second.pop('plan_id'))
         self.assertEqual(first, second)
         self.assertEqual(fsio.read_json(self.state / 'project-map.json'), self.value)
+
+    def test_any_goal_byte_change_calls_manager_even_when_cleaned_goal_matches(self):
+        original = self.proposed()
+        previous = original
+        for count, goal in enumerate(('Fix 2 typo in README.md', 'Fix 1 typo in README.md ',
+                                      'Fix 1 typo in README.md\t', 'Fix 1 typo in README.md\u200b'), 2):
+            with self.subTest(goal=goal):
+                code, out, err = self.invoke('--goal', goal)
+                self.assertEqual((code, err), (0, ''), out)
+                result = json.loads(out)
+                self.assertNotEqual(result['plan_id'], previous['plan_id'])
+                self.assertEqual(result['goal_sha256'], hashlib.sha256(goal.encode('utf-8')).hexdigest())
+                self.assertNotEqual(planning.content_sha256(dict(result, goal_sha256='changed')),
+                                    result['content_sha256'])
+                self.assertEqual(len(self.model_calls()), count)
+                if goal.endswith(('\t', '\u200b')):
+                    self.assertEqual(result['goal'], original['goal'])
+                previous = result
+
+    def test_map_byte_changes_call_manager_and_digest_is_bound(self):
+        result = self.proposed()
+        path = self.state / 'project-map.json'
+        for count, change in enumerate(('formatting', 'content'), 2):
+            with self.subTest(change=change):
+                if change == 'formatting':
+                    path.write_bytes(path.read_bytes() + b'\n')
+                else:
+                    self.value['conventions'].append(dict(rule='Use clear names.', evidence=[]))
+                    self.write_map()
+                previous = result
+                result = self.proposed()
+                self.assertNotEqual(result['plan_id'], previous['plan_id'])
+                self.assertEqual(result['map_sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
+                self.assertNotEqual(planning.content_sha256(dict(result, map_sha256='changed')),
+                                    result['content_sha256'])
+                self.assertEqual(len(self.model_calls()), count)
+
+    def test_moved_head_with_fresh_map_calls_manager(self):
+        original = self.proposed()
+        self.git_run(self.main, 'commit', '--allow-empty', '-qm', 'moved')
+        self.head = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        self.value['intake_sha'] = self.head
+        self.write_map()
+        result = self.proposed()
+        self.assertEqual(result['head'], self.head)
+        self.assertNotEqual(result['head'], original['head'])
+        self.assertNotEqual(result['plan_id'], original['plan_id'])
+        self.assertEqual(len(self.model_calls()), 2)
+
+    def test_approved_plan_is_reproposed_through_manager(self):
+        from orcexe import ledger
+        original = self.proposed()
+        self.assertEqual(self.invoke('--approve', original['plan_id'])[0], 0)
+        before = ledger.default_path(self.main).read_bytes()
+        result = self.proposed()
+        self.assertEqual(result, original)
+        self.assertEqual(result['status'], 'proposed')
+        self.assertNotIn('approval', result)
+        self.assertNotEqual(ledger.default_path(self.main).read_bytes(), before)
+        self.assertEqual(len(self.model_calls()), 2)
+
+    def test_answering_shared_question_refreshes_assumptions_and_manager_brief(self):
+        self.value['risk_map'] = [dict(path_glob='data/*', **{'class': 'data'})]
+        self.write_map()
+        original = self.proposed()
+        self.assertEqual(original['assumptions'][0]['reason'], 'deferred_to_plan')
+        code, out, err = self.invoke(command='questions')
+        self.assertEqual((code, err), (0, ''), out)
+        form = json.loads(out)
+        qid = form['questions'][0]['id']
+        answer = 'Keep the historical data intact'
+        self.assertEqual(self.invoke('--form', form['form_id'], '--text', qid + '=' + answer,
+                                     command='answer')[0], 0)
+        result = self.proposed()
+        self.assertNotEqual(result['plan_id'], original['plan_id'])
+        self.assertEqual(result['decisions'], [qid])
+        self.assertEqual(result['assumptions'][0]['reason'], 'decided')
+        self.assertEqual(result['assumptions'][0]['assumed'], answer)
+        self.assertEqual(len(self.model_calls()), 2)
+        briefs = [(p / 'brief-source.md').read_text() for p in (self.home / 'state/runs').iterdir()]
+        self.assertEqual(sum(answer in brief for brief in briefs), 1)
+        code, out, err = self.invoke('--goal', 'Fix 1 typo in README.md')
+        self.assertEqual((code, err), (0, 'already_proposed: ' + result['plan_id'] + '\n'))
+        self.assertEqual(json.loads(out), result)
+        self.assertEqual(len(self.model_calls()), 2)
+
+    def test_changed_saved_assumptions_or_decision_ids_are_not_reused(self):
+        original = self.proposed()
+        for count, change in enumerate(({'assumptions': [dict(id='old', assumed='old')]},
+                                        {'decisions': ['old-question']}), 2):
+            with self.subTest(change=change):
+                changed = dict(original, **change)
+                changed['content_sha256'] = planning.content_sha256(changed)
+                changed['plan_id'] = planning.plan_id(changed['content_sha256'])
+                (self.state / 'plan.json').resolve().write_text(json.dumps(changed))
+                self.assertEqual(self.proposed(), original)
+                self.assertEqual(len(self.model_calls()), count)
+
+    def test_classifier_change_allows_fresh_proposal_after_stale_approval(self):
+        with mock.patch.object(planning.classify, 'CLASSIFIER_VERSION', 'lane.old'):
+            original = self.proposed()
+        self.assertIn('not_seen: plan_stale\n', self.invoke('--approve', original['plan_id'])[2])
+        result = self.proposed()
+        self.assertEqual(result['classifier'], planning.classify.CLASSIFIER_VERSION)
+        self.assertNotEqual(result['plan_id'], original['plan_id'])
+        self.assertEqual(len(self.model_calls()), 2)
+        self.assertEqual(self.invoke('--approve', result['plan_id'])[0], 0)
+
+    def test_supported_lane_changes_refresh_notes_in_both_directions(self):
+        original = self.unsupported_plan()
+        for count, supported in enumerate((('fast', 'standard'), planning.SUPPORTED_LANES), 2):
+            with self.subTest(supported=supported), mock.patch.object(planning, 'SUPPORTED_LANES', supported):
+                result = self.proposed()
+                self.assertNotEqual(result['plan_id'], original['plan_id'])
+                self.assertEqual('lane_note' in result['tasks'][1], 'risky' not in supported)
+                self.assertEqual(len(self.model_calls()), count)
+                original = result
+
+    def test_changed_deterministic_lane_evidence_is_not_reused(self):
+        original = self.proposed()
+        for count, change in enumerate(({'lane': 'risky'}, {'lane_basis': ['old']},
+                                        {'route': dict(original['tasks'][0]['route'], lane='risky')}), 2):
+            with self.subTest(change=change):
+                changed = copy.deepcopy(original)
+                changed['tasks'][0].update(change)
+                changed['content_sha256'] = planning.content_sha256(changed)
+                changed['plan_id'] = planning.plan_id(changed['content_sha256'])
+                (self.state / 'plan.json').resolve().write_text(json.dumps(changed))
+                self.assertEqual(self.proposed(), original)
+                self.assertEqual(len(self.model_calls()), count)
+
+    def test_unreadable_or_legacy_plan_is_not_reused(self):
+        original = self.proposed()
+        target = (self.state / 'plan.json').resolve()
+        invalid = [b'{', b'\xff', b'[]', b'{"status":"proposed","status":"proposed"}',
+                   json.dumps({k: v for k, v in original.items() if k != 'map_sha256'}).encode(),
+                   json.dumps({k: v for k, v in original.items() if k != 'goal_sha256'}).encode()]
+        for count, content in enumerate(invalid, 2):
+            with self.subTest(content=content[:80]):
+                target.write_bytes(content)
+                # Test the fallback to a fresh proposal independently of the publisher,
+                # which preserves existing files and requires readable UTF-8 there.
+                with mock.patch.object(planning, '_propose') as propose:
+                    self.assertEqual(self.proposed(), original)
+                propose.assert_called_once()
+                self.assertEqual(len(self.model_calls()), count)
+        read_text = Path.read_text
+        def denied(path, *args, **kwargs):
+            if path == self.state / 'plan.json':
+                raise PermissionError('unreadable plan')
+            return read_text(path, *args, **kwargs)
+        # Only the optional proposal read fails; the normal proposal path still runs.
+        with mock.patch.object(Path, 'read_text', autospec=True, side_effect=denied), \
+                mock.patch.object(planning, '_propose') as propose:
+            self.assertEqual(self.proposed(), original)
+        propose.assert_called_once()
+        self.assertEqual(len(self.model_calls()), len(invalid) + 2)
 
 
     def test_questions_pending_no_model_or_probes_and_answer_recomputed_for_goal(self):
@@ -539,15 +716,21 @@ class PlanCLI(GitFixture):
         self.assertIn('- T3: dependency_deferred (depends on T2)', markdown)
         self.assertIn('Approve: `orcexe plan --approve ' + result['plan_id'] + '`', markdown)
         code, human, error = self.invoke('--goal', 'Fix 1 typo in README.md')
-        self.assertEqual((code, error), (0, ''))
+        self.assertEqual((code, error), (0, 'already_proposed: ' + result['plan_id'] + '\n'))
+        self.assertEqual(json.loads(human), result)
         self.assertEqual(json.loads(human)['tasks'][1]['lane_note'], 'lane_not_supported')
-        plain = io.StringIO()
-        with mock.patch.dict(os.environ, self.env, clear=True), redirect_stdout(plain), redirect_stderr(io.StringIO()):
+        plain, error = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), redirect_stdout(plain), redirect_stderr(error):
             self.assertEqual(cli.main(['plan', '--repo', str(self.main), '--goal', 'Fix 1 typo in README.md']), 0)
+        self.assertEqual(error.getvalue(), 'already_proposed: ' + result['plan_id'] + '\n')
+        self.assertEqual(plain.getvalue(), planning.render(result) + '\n')
+        self.assertEqual(len(self.model_calls()), 1)
         self.assertIn('risky (lane_not_supported)', plain.getvalue())
         # A supported-only plan carries no note anywhere.
         self.final.write_text(json.dumps(manager()))
-        plain_plan = self.proposed()
+        code, out, error = self.invoke('--goal', 'Fix 2 typos in README.md')
+        self.assertEqual((code, error), (0, ''), out)
+        plain_plan = json.loads(out)
         self.assertNotIn('lane_note', plain_plan['tasks'][0])
         self.assertNotIn('lane_not_supported', (self.state / 'plan.md').read_text())
 
