@@ -375,6 +375,43 @@ class GateTests(GitFixture):
         self.outcome(result, 'accepted')
         self.assertEqual([f['path'] for f in result['diff']['files']], ['value.py'])
 
+    def test_untracked_runner_leftovers_never_enter_the_gate_copy(self):
+        self.edit('VALUE = 1 # edit\n')
+        leftovers = ('tests/.runner-abc/x.py',
+                     'tests/.runner-abc/module-1/nested/x.py',
+                     'tests/nested/.runner-def/module-2/x.py')
+        for name in leftovers:
+            self.edit('generated\n', name)
+        commands = [gl.Command('check-copy', [sys.executable, '-c',
+            'from pathlib import Path; assert all(not Path(p).exists() for p in ' + repr(leftovers) + ')'])]
+        result = self.call(commands=commands)
+        self.outcome(result, 'accepted')
+        self.assertEqual([f['path'] for f in result['diff']['files']], ['value.py'])
+
+    def test_similar_untracked_runner_names_still_fail_scope(self):
+        self.edit('VALUE = 1 # edit\n')
+        visible = ('tests/runner_real.py', 'tests/.runnerx',
+                   'tests/.runner-/x.py', 'src/.runner-abc/x.py')
+        for name in visible:
+            self.edit('generated\n', name)
+        result = self.call(commands=self.marker_command)
+        self.outcome(result, 'escalated', 'scope')
+        self.assertEqual(result['checks'][4]['detail'], 'untracked_ignored:4')
+        self.assertEqual({f['path'] for f in result['diff']['files']}, set(visible) | {'value.py'})
+
+    def test_tracked_runner_path_is_observed_and_fails_scope(self):
+        name = 'tests/.runner-abc/x.py'
+        self.edit('VALUE = 1\n', name)
+        self.git_run(self.path, 'add', name)
+        self.git_run(self.path, 'commit', '-qm', 'tracked runner path')
+        self.wt = replace(self.wt, base_commit=self.git_run(self.path, 'rev-parse', 'HEAD').strip())
+        self.controls_before = gl.snapshot_controls(self.main, self.wt)
+        self.edit('VALUE = 1 # edit\n', name)
+        result = self.call(commands=self.marker_command)
+        self.outcome(result, 'escalated', 'scope')
+        self.assertEqual(result['checks'][4]['detail'], 'outside_plain_text_scope: ' + name)
+        self.assertEqual([f['path'] for f in result['diff']['files']], [name])
+
     def test_p4_staged_out_of_scope_restored_on_disk(self):
         self.edit("VALUE = 1 # edit\n")
         self.edit("OTHER = 7\n", "other.py")

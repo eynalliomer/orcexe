@@ -109,6 +109,50 @@ class GitFixture(unittest.TestCase):
 
 
 class GitUtilTests(GitFixture):
+    def test_runner_leftovers_are_excluded_only_from_untracked_status(self):
+        self.seed()
+        before = gitutil.head(self.main)
+        leftovers = {'tests/.runner-abc/x.py',
+                     'tests/.runner-abc/module-1/deep/x.py',
+                     'tests/nested/.runner-def/x.py'}
+        visible = {'tests/runner_real.py', 'tests/.runnerx',
+                   'tests/.runner-/x.py', 'src/.runner-abc/x.py'}
+        for name in leftovers | visible:
+            file = self.main / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('generated\n')
+        self.assertEqual(gitutil._status(self.main), (sorted(visible), sorted(visible)))
+        self.assertEqual(gitutil.changed_since(self.main, before, []),
+                         {'head': before, 'diff_files': sorted(visible), 'untracked': sorted(visible)})
+
+    def test_runner_paths_remain_visible_in_tracked_and_committed_changes(self):
+        self.seed()
+        modified = 'tests/.runner-abc/modified.py'
+        removed = 'tests/.runner-abc/removed.py'
+        source = 'tests/.runner-abc/source.py'
+        destination = 'tests/.runner-def/destination.py'
+        staged = 'tests/.runner-abc/staged.py'
+        for name in (modified, removed, source):
+            file = self.main / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(name + '\n')
+        self.git_run(self.main, 'add', 'tests')
+        self.git_run(self.main, 'commit', '-qm', 'tracked runner paths')
+        before = gitutil.head(self.main)
+        (self.main / modified).write_text('modified\n')
+        self.git_run(self.main, 'rm', '--cached', removed)
+        (self.main / removed).write_text('base tracked\n')
+        (self.main / destination).parent.mkdir(parents=True)
+        self.git_run(self.main, 'mv', source, destination)
+        (self.main / staged).write_text('staged\n')
+        self.git_run(self.main, 'add', staged)
+        expected = sorted((modified, removed, source, destination, staged))
+        self.assertEqual(gitutil._status(self.main)[0], expected)
+        self.assertEqual(gitutil.changed_since(self.main, before, [])['diff_files'], expected)
+        self.git_run(self.main, 'add', '-u')
+        self.git_run(self.main, 'commit', '-qm', 'executor changes')
+        self.assertEqual(gitutil.changed_since(self.main, before, [])['diff_files'], expected)
+
     def test_unreadable_fingerprint_is_stable_and_compared_by_marker(self):
         self.seed()
         target = self.main / "unreadable.txt"

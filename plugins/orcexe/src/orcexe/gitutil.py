@@ -176,6 +176,13 @@ def head(path):
     return None
 
 
+def is_runner_leftover(name):
+    """Recognize test-runner paths; callers must restrict this to untracked files."""
+    parts = name.split('/')
+    return parts[0] == 'tests' and any(
+        part.startswith('.runner-') and part != '.runner-' for part in parts[1:])
+
+
 def _porcelain(text):
     """Parse porcelain v1 -z (destination first, then source for renames)."""
     records = iter(text.split("\0")[:-1])
@@ -184,6 +191,10 @@ def _porcelain(text):
         if len(record) < 4 or record[2] != " ":
             raise GitError("Malformed porcelain record")
         status, name = record[:2], record[3:]
+        # Filter records before combining names: a tracked deletion may also
+        # have a ?? record when the file was removed only from the index.
+        if status == "??" and is_runner_leftover(name):
+            continue
         files.add(name)
         if status == "??":
             untracked.add(name)

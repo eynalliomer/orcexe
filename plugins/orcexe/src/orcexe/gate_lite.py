@@ -19,6 +19,7 @@ source edits are unverifiable in v0.1; # is always code in the C-like lexer.
 Scope and content checks cover base..HEAD, base..index and the raw worktree.
 Every distinct base-to-state file diff counts once (line counts add across
 versions); allowed targets may differ between states, every variant is checked.
+Untracked test-runner paths under tests/ with a .runner-* component are excluded.
 Untracked files ignored by the base commit's tracked .gitignore files are excluded.
 Executor ignore rules and config cannot hide candidates. Other untracked files
 fail scope except regular cache files in
@@ -50,7 +51,7 @@ import warnings
 
 from orcexe.adapters.base import (_write_parent, safe_write_text, safe_write_json, safe_write_bytes)
 
-from orcexe import isolation, miniyaml, proc
+from orcexe import gitutil, isolation, miniyaml, proc
 from orcexe.adapters.base import validate_run_result
 from orcexe.envfilter import child_env
 from orcexe.redact import redact_text
@@ -494,8 +495,12 @@ def _snapshot(path, directory, deadline, base):
         if mode == "160000":
             gitlinks[name] = oid
     # The raw walk still detects nested metadata inside ignored directories.
-    # Only base rules may exclude untracked paths; never consult executor rules.
+    # Apply the fixed runner exclusion before base ignores or cache checks.
     untracked = set(raw) - tracked
+    leftovers = {name for name in untracked if gitutil.is_runner_leftover(name)}
+    untracked -= leftovers
+    raw = [name for name in raw if name not in leftovers]
+    # Only base rules may supply ignore exemptions; never consult executor rules.
     ignored = _base_ignored(path, directory, base_entries, untracked, deadline)
     untracked -= ignored
     unsafe = {name for name in untracked
