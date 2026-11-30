@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+import weakref
 
 from orcexe import do, fsio, gitutil, intake, isolation, ledger, redact, runguard
 
@@ -38,20 +39,35 @@ def load_threshold(load_max=None):
 
 
 _LAZY_LOADAVG = object()
+_PROBE_UNAVAILABLE_SEEN = weakref.WeakKeyDictionary()
 
 
 def wait(threshold, phase, log, task_id, plan_id=None, *, loadavg=_LAZY_LOADAVG,
          sleep=None, clock=None, poll_s=60, cap_s=1800):
-    """Wait at most cap_s for the 15-minute load; record only an actual wait.
+    """Wait at most cap_s for the 15-minute load; record waits or missing probes.
 
     Hooks are resolved only when enabled. Explicit loadavg=None models platforms
     without getloadavg. The caller's _load_probe mapping supplies these hooks.
+    Missing probes are recorded once per log, task, plan and phase when the log
+    supports weak references, without consulting sleep or clock.
     """
     if threshold <= 0:
         return
     if loadavg is _LAZY_LOADAVG:
         loadavg = getattr(os, 'getloadavg', None)
     if loadavg is None:
+        marker = (task_id, plan_id, phase)
+        try:
+            seen = _PROBE_UNAVAILABLE_SEEN.setdefault(log, set())
+        except TypeError:
+            seen = None
+        if seen is None or marker not in seen:
+            data = dict(phase=phase)
+            if plan_id is not None:
+                data['plan_id'] = plan_id
+            log.append('load_probe_unavailable', task_id, data)
+            if seen is not None:
+                seen.add(marker)
         return
     sleep = time.sleep if sleep is None else sleep
     clock = time.monotonic if clock is None else clock

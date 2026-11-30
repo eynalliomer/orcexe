@@ -983,8 +983,9 @@ While attempts remain, `plan --run --resume` presents it as pending and retries
 within the frozen attempt budget.
 The load-aware wait is on by default for `task` and `plan --run`, with threshold 5
 for the 15-minute system load average. It waits before dispatch and before the gate,
-polling every 60 seconds for at most 30 minutes; platforms without load averages
-continue immediately. Disable it with `ORCEXE_LOAD_MAX=0` or `--load-max 0`.
+polling every 60 seconds for at most 30 minutes. On platforms without `os.getloadavg`,
+the wait is skipped and recorded as a `load_probe_unavailable` event.
+Disable it with `ORCEXE_LOAD_MAX=0` or `--load-max 0`.
 `do` has a single attempt and keeps failing `empty_diff` at `run_status`.
 
 Every code-executing project step, including candidate checks, L0 base counts and

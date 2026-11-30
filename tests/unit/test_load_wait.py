@@ -90,14 +90,77 @@ class LoadWaitTests(unittest.TestCase):
         self.assertEqual(probe.sleeps, [60, 60, 5])
         self.assertEqual(log.append.call_args.args[2]['waited_s'], 125)
 
-    def test_loadavg_none_is_silently_skipped(self):
+    def test_loadavg_none_records_once_per_phase_without_sleep_or_clock(self):
         log, sleep, clock = mock.Mock(), mock.Mock(), mock.Mock()
-        planrun.wait(5, 'start', log, 'T1', loadavg=None, sleep=sleep, clock=clock)
-        with mock.patch.object(os, 'getloadavg', None):
-            planrun.wait(5, 'gate', log, 'T1', sleep=sleep, clock=clock)
+        for _ in range(2):
+            planrun.wait(5, 'start', log, 'T1', loadavg=None, sleep=sleep, clock=clock)
+            with mock.patch.object(os, 'getloadavg', None):
+                planrun.wait(5, 'gate', log, 'T1', plan_id='p', sleep=sleep, clock=clock)
+        self.assertEqual(log.append.call_args_list, [
+            mock.call('load_probe_unavailable', 'T1', dict(phase='start')),
+            mock.call('load_probe_unavailable', 'T1', dict(phase='gate', plan_id='p')),
+        ])
+        sleep.assert_not_called()
+        clock.assert_not_called()
+
+    def test_loadavg_none_disabled_writes_nothing(self):
+        log, sleep, clock = mock.Mock(), mock.Mock(), mock.Mock()
+        for threshold in (0, -1):
+            planrun.wait(threshold, 'start', log, 'T1', loadavg=None, sleep=sleep, clock=clock)
         log.append.assert_not_called()
         sleep.assert_not_called()
         clock.assert_not_called()
+
+    def test_loadavg_none_deduplication_is_scoped_to_log_task_and_plan(self):
+        log, fresh_log = mock.Mock(), mock.Mock()
+        for _ in range(2):
+            for task_id, plan_id in (('T1', None), ('T2', None), ('T1', 'p'), ('T1', '')):
+                planrun.wait(5, 'start', log, task_id, plan_id, loadavg=None)
+            planrun.wait(5, 'start', fresh_log, 'T1', loadavg=None)
+        self.assertEqual(log.append.call_args_list, [
+            mock.call('load_probe_unavailable', 'T1', dict(phase='start')),
+            mock.call('load_probe_unavailable', 'T2', dict(phase='start')),
+            mock.call('load_probe_unavailable', 'T1', dict(phase='start', plan_id='p')),
+            mock.call('load_probe_unavailable', 'T1', dict(phase='start', plan_id='')),
+        ])
+        fresh_log.append.assert_called_once_with('load_probe_unavailable', 'T1', dict(phase='start'))
+
+    def test_loadavg_none_supports_logs_without_weak_references(self):
+        class Log:
+            __slots__ = ('append',)
+
+        log = Log()
+        log.append = mock.Mock()
+        for _ in range(2):
+            planrun.wait(5, 'start', log, 'T1', loadavg=None)
+        self.assertEqual(log.append.call_args_list, [
+            mock.call('load_probe_unavailable', 'T1', dict(phase='start')),
+        ] * 2)
+
+    def test_loadavg_none_retries_recording_after_append_failure(self):
+        log = mock.Mock()
+        log.append.side_effect = [RuntimeError('append failed'), None]
+        with self.assertRaisesRegex(RuntimeError, 'append failed'):
+            planrun.wait(5, 'start', log, 'T1', loadavg=None)
+        planrun.wait(5, 'start', log, 'T1', loadavg=None)
+        planrun.wait(5, 'start', log, 'T1', loadavg=None)
+        self.assertEqual(log.append.call_count, 2)
+
+    def test_unavailable_event_is_registered_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ledger.jsonl'
+            log = ledger.Ledger(path, anchor=False)
+            for _ in range(2):
+                for phase, plan_id in (('start', None), ('gate', 'p')):
+                    planrun.wait(5, phase, log, 'T1', plan_id, loadavg=None)
+            fresh_log = ledger.Ledger(path, anchor=False)
+            planrun.wait(5, 'start', fresh_log, 'T1', loadavg=None)
+            records = list(fresh_log.records(event='load_probe_unavailable'))
+            self.assertEqual([r['data'] for r in records], [
+                dict(phase='start'), dict(phase='gate', plan_id='p'), dict(phase='start'),
+            ])
+            self.assertEqual([r['task'] for r in records], ['T1'] * 3)
+            self.assertTrue(fresh_log.verify()['ok'])
 
     def test_wait_event_is_registered_and_round_trips_without_floats(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -221,6 +284,29 @@ class LoadWaitCliTests(TaskFixture):
         self.assertEqual([w['phase'] for w in waits], ['start', 'gate'] * 2)
         self.assertTrue(all(w['plan_id'] == self.saved['plan_id'] and w['waited_s'] == 60 for w in waits))
         self.assertEqual(budget.calls, 2)
+
+    def test_two_attempts_without_loadavg_record_each_phase_once(self):
+        sleep = mock.Mock(side_effect=AssertionError('sleep without load probe'))
+        clock = mock.Mock(side_effect=AssertionError('clock without load probe'))
+        real = task.run_task
+
+        def run(*args, **kwargs):
+            kwargs['_load_probe'] = dict(loadavg=None, sleep=sleep, clock=clock)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(task, 'run_task', side_effect=run):
+            code, result, _ = self.invoke(extra_args=('--load-max', '5.5'), run_statuses=('timeout',))
+        self.assertIn(code, (0, 1), result)
+        self.assertEqual(result['attempts'], 2, result)
+        records = list(self.log().records(event='load_probe_unavailable'))
+        self.assertEqual([r['data'] for r in records], [
+            dict(phase='start', plan_id=self.saved['plan_id']),
+            dict(phase='gate', plan_id=self.saved['plan_id']),
+        ])
+        self.assertEqual(list(self.log().records(event='load_wait')), [])
+        self.assertTrue(self.log().verify()['ok'])
+        sleep.assert_not_called()
+        clock.assert_not_called()
 
     def test_cancellation_during_start_wait_prevents_attempt_and_call_charge(self):
         probe = Probe((8,))

@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T89 — Record load_probe_unavailable when the host has no load average.
+
 ### T88 — Redact percent-encoded at signs in URL query/fragment email values.
 
 ### T87 — Claude executor Bash allowlist reverted: executor processes run outside orcexe's OS sandbox
