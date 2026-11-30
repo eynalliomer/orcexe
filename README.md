@@ -780,6 +780,11 @@ linked ledger file with `not_seen: ledger_corrupt`, each followed by a line nami
 `orcexe ledger repair`. The ref is not part of the main-repository snapshot,
 because the CLI moves it.
 
+`orcexe.lease` provides per-plan file-set leases for up to two writers: acquisition
+checks glob overlap and records expired leases under the ledger append lock, release
+is idempotent, and `active()` reads live leases without writing. These ledger events
+are groundwork for parallel writers; scheduling is unchanged.
+
 During one command the CLI also remembers the last record it wrote or verified.
 Any other tail it meets later in the same command (a record written by a process
 an executor left behind, even between guarded windows and even with the ref moved)

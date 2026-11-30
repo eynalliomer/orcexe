@@ -418,6 +418,17 @@ def _sanitize(data, shape, path="data"):
     return result
 
 
+def _prepare(event, task, data):
+    if not isinstance(event, str) or event not in _SHAPES or event == ANCHORED:
+        raise ValueError("unknown ledger event")
+    if not isinstance(task, str) or not _TASK.fullmatch(task) or redact_text(task) != task:
+        raise ValueError("invalid task id")
+    if not isinstance(data, dict):
+        raise TypeError("ledger data must be a dict")
+    clean = _sanitize(data, _SHAPES[event])
+    return event, task, clean
+
+
 def _serialize(record):
     line = json.dumps(record, sort_keys=True, ensure_ascii=False, allow_nan=False)
     for char in ("\u2028", "\u2029", "\u0085", "\x0c"):
@@ -603,50 +614,76 @@ class Ledger:
             raise LedgerError("short_write")  # A torn line stays visible (truncated_tail), never repaired here.
         os.fsync(fd)
 
+    def _append_locked(self, fd, events):
+        """Append prevalidated events on the descriptor whose exclusive lock we hold."""
+        size = os.lseek(fd, 0, os.SEEK_END)
+        last, previous = _tail(fd)
+        # P2-1: during a command only the tail this process wrote or verified is ours.
+        _check(self.path, (last["seq"] if last else 0, previous, size))
+        anchor, old, lines = self._anchor(), None, []
+        if anchor is not None:
+            old, head = anchor.read()
+            if head is None:
+                anchored = False
+                if last is not None:
+                    # Adopt only a verified chain, and never one whose ref was deleted.
+                    anchored = _scan(fd)[3]
+                if anchored:
+                    raise HeadMismatch("ref_deleted")
+                if events:
+                    last, line, previous = self._line(ANCHORED, "ledger", {}, last, previous)
+                    lines.append(line)
+            elif head != (last["seq"] if last else 0, previous):
+                raise HeadMismatch("tail_differs")
+        if not events:
+            return []
+        records = []
+        for event, task, clean in events:
+            last, line, previous = self._line(event, task, clean, last, previous)
+            records.append(last)
+            lines.append(line)
+        self._write(fd, lines, size)
+        if anchor is not None:
+            try:
+                # Compare-and-swap from the value read under this lock.
+                anchor.write((last["seq"], previous), old)
+            except HeadMismatch:
+                os.ftruncate(fd, size)  # A refused batch leaves nothing behind.
+                os.fsync(fd)
+                raise
+        _remember(self.path, (last["seq"], previous, size + sum(len(x) for x in lines)))
+        return records
+
     def append(self, event, task, data):
-        if not isinstance(event, str) or event not in _SHAPES or event == ANCHORED:
-            raise ValueError("unknown ledger event")
-        if not isinstance(task, str) or not _TASK.fullmatch(task) or redact_text(task) != task:
-            raise ValueError("invalid task id")
-        if not isinstance(data, dict):
-            raise TypeError("ledger data must be a dict")
-        clean = _sanitize(data, _SHAPES[event])
+        prepared = _prepare(event, task, data)
         fsio._make_parents(self.path.parent, 0o700)
         fd = self._open(os.O_RDWR | os.O_CREAT | os.O_APPEND)
         try:
             with _lock(fd):
-                size = os.lseek(fd, 0, os.SEEK_END)
-                last, previous = _tail(fd)
-                # P2-1: during a command only the tail this process wrote or verified is ours.
-                _check(self.path, (last["seq"] if last else 0, previous, size))
-                anchor, old, lines = self._anchor(), None, []
-                if anchor is not None:
-                    old, head = anchor.read()
-                    if head is None:
-                        anchored = False
-                        if last is not None:
-                            # Adopt an unanchored ledger only after its whole chain verifies, and
-                            # only once: a ledger that was ever anchored has lost its ref (P3-1).
-                            anchored = _scan(fd)[3]
-                        if anchored:
-                            raise HeadMismatch("ref_deleted")
-                        last, line, previous = self._line(ANCHORED, "ledger", {}, last, previous)
-                        lines.append(line)
-                    elif head != (last["seq"] if last else 0, previous):
-                        raise HeadMismatch("tail_differs")
-                record, line, digest = self._line(event, task, clean, last, previous)
-                lines.append(line)
-                self._write(fd, lines, size)
-                if anchor is not None:
-                    try:
-                        # Compare-and-swap from the value read under this lock.
-                        anchor.write((record["seq"], digest), old)
-                    except HeadMismatch:
-                        os.ftruncate(fd, size)  # P3-4: a refused append leaves nothing behind.
-                        os.fsync(fd)
-                        raise
-                _remember(self.path, (record["seq"], digest, size + sum(len(x) for x in lines)))
-                return record
+                return self._append_locked(fd, [prepared])[0]
+        finally:
+            os.close(fd)
+
+    def transact(self, callback):
+        """Read/check/append under one exclusive lock and on the same descriptor.
+
+        callback(records) returns iterable (event, task, data) triples. All returned
+        data is validated before any write; return the stored records. The callback
+        must not call append(), records(), or transact() on this ledger itself.
+        """
+        fsio._make_parents(self.path.parent, 0o700)
+        fd = self._open(os.O_RDWR | os.O_CREAT | os.O_APPEND)
+        try:
+            with _lock(fd):
+                os.lseek(fd, 0, os.SEEK_SET)
+                records, size, previous = [], 0, _ZERO
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    for line, record, previous in _lines(handle):
+                        records.append(record)
+                        size += len(line)
+                _check(self.path, (records[-1]["seq"] if records else 0, previous, size))
+                events = [_prepare(*event) for event in callback(records)]
+                return self._append_locked(fd, events)
         finally:
             os.close(fd)
 

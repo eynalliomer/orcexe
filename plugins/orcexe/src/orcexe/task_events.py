@@ -26,6 +26,10 @@ def register(ledger):
     ledger._ENUMS['load_phase'] = frozenset(('start', 'gate'))
     ledger._SHAPES['gate.result'] = _OptionalShape(ledger._SHAPES['gate.result'], isolation='isolation')
     ledger._SHAPES.update({
+        'lease.acquired': _OptionalShape(dict(holder='text', globs='list', expires_s='counter', lease_id='text'),
+                                          plan_id='text'),
+        'lease.released': _OptionalShape(dict(lease_id='text'), plan_id='text'),
+        'lease.expired': _OptionalShape(dict(lease_id='text'), plan_id='text'),
         'load_wait': _OptionalShape(dict(phase='load_phase', load='text', threshold='text', waited_s='counter'),
                                     plan_id='text'),
         'load_probe_unavailable': _OptionalShape(dict(phase='load_phase'), plan_id='text'),

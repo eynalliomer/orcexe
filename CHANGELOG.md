@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T90 — File-set leases in the ledger (groundwork for two parallel writers).
+
 ### T89 — Record load_probe_unavailable when the host has no load average.
 
 ### T88 — Redact percent-encoded at signs in URL query/fragment email values.
