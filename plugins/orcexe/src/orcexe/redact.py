@@ -394,6 +394,8 @@ def _assignments(text):
             start, end = block or _authorization_span(text, start, header)
             kind = 'authorization'
         else:
+            if classification == 'strong' and text[start:start + 1] in ('(', '[', '{'):
+                continue
             block = _yaml_block(text, start, indent) if header.group('sep') == ':' and start >= flat_until else None
             multiword = 'password' in parts or 'passphrase' in parts
             start, end = block or _value_span(text, start, multiword)
