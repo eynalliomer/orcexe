@@ -46,6 +46,56 @@ _KEYS = set(_STRINGS + _NULLABLE_STRINGS + _LISTS) | set(_ARTIFACTS) | {
     "exit_code", "signal", "self_report", "usage", "cost", "quota_after", "duration_ms"}
 
 
+def _redact_final(text):
+    """Redact complete JSON replies without treating their syntax as value text."""
+    try:
+        # mapping imports adapters; defer this import until initialization is done.
+        from orcexe import mapping
+
+        inner = text.strip()
+        fenced = not inner.startswith("{")
+        if fenced:
+            lines = inner.split("\n")
+            if lines[0] != "```json" or lines[-1] != "```":
+                return redact.redact_text(text)
+            inner = "\n".join(lines[1:-1])
+        value = mapping.parse_strict_json_output(text)
+        obj = redact.redact_obj(value)
+        # Redacted keys can collide, including inside lists or nested objects.
+        pending = [(value, obj)]
+        while pending:
+            before, after = pending.pop()
+            if isinstance(before, (dict, list)):
+                if type(after) is not type(before) or len(before) != len(after):
+                    raise ValueError("redacted container changed shape")
+                if isinstance(before, dict):
+                    pending.extend(zip(before.values(), after.values()))
+                else:
+                    pending.extend(zip(before, after))
+
+        # Infer separator spacing from JSON syntax, never from string contents.
+        compact = True
+        quoted = escaped = False
+        for index, char in enumerate(inner):
+            if escaped:
+                escaped = False
+            elif quoted and char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = not quoted
+            elif not quoted and char in ",:" and inner[index + 1:index + 2].isspace():
+                compact = False
+                break
+        options = {"separators": (",", ":")} if compact else {}
+        out = json.dumps(obj, ensure_ascii=False, **options)
+        if fenced:
+            out = "```json\n" + out + "\n```"
+        mapping.parse_strict_json_output(out)
+        return out
+    except Exception:
+        return redact.redact_text(text)
+
+
 def _write_parent(path):
     """Open each parent without following executor-planted directory links."""
     path = Path(path).absolute()
@@ -488,7 +538,7 @@ class Adapter(ABC):
         actual = extracted.get("model_actual")
         if actual is not None and actual != req.model:
             warnings.append("model_mismatch")
-        final_text = redact.redact_text(extracted.get("final_text") or "")
+        final_text = _redact_final(extracted.get("final_text") or "")
         # Tool-written final files are not trusted as a second status channel.
         # T55: decisions use this in-memory copy; final.md is evidence only.
         self._remember_final(req.run_id, final_text)

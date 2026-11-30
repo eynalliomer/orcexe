@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T93 — Redact structured model replies field by field so quoted secret-like names cannot break JSON parsing.
+
 ### T90 — File-set leases in the ledger (groundwork for two parallel writers).
 
 ### T89 — Record load_probe_unavailable when the host has no load average.
