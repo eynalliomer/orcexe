@@ -12,6 +12,38 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QueryAtTests(unittest.TestCase):
+    def test_percent_encoded_at_values_keep_url_structure(self):
+        for case, (path, separator, suffix) in enumerate(
+                (path, separator, suffix) for path in ('', '/p')
+                for separator in ('?', '#') for suffix in ('', '&other=x')):
+            prefix = 'https:' + '//h' + path + separator + 'next='
+            value = ('a' + chr(64) + 'b.tld').replace(chr(64), '%40')
+            output = redact_text(prefix + value + suffix)
+            self.assertTrue(value not in output, 'encoded value leak case id %d' % case)
+            self.assertTrue(output == prefix + '[REDACTED:pii]' + suffix,
+                            'encoded URL structure case id %d' % case)
+            self.assertTrue(redact_text(output) == output,
+                            'encoded URL stability case id %d' % case)
+
+    def test_percent_encoded_at_detector_yields_whole_original_value_once(self):
+        for case, value in enumerate(('a%40b.tld', 'folder/(a%40b.tld)',
+                                      'a%40b.tld,b%40c.tld')):
+            prefix = 'before "https:' + '//h/p?next='
+            text = prefix + value + '&other=x" after'
+            expected = [(len(prefix), len(prefix) + len(value), 'email')]
+            self.assertTrue(list(redact_module._url_emails(text)) == expected,
+                            'encoded value offset case id %d' % case)
+            self.assertTrue(redact_text(text) == prefix + '[REDACTED:pii]&other=x" after',
+                            'encoded value boundary case id %d' % case)
+
+    def test_percent_encoded_at_requires_domain_and_decodes_nothing_else(self):
+        for case, (separator, value) in enumerate(
+                (separator, value) for separator in ('?', '#')
+                for value in ('100%40', 'a%40b', 'a%40b%2Etld', 'a%2540b.tld')):
+            text = 'https:' + '//h/p' + separator + 'x=' + value
+            self.assertTrue(redact_text(text) == text,
+                            'encoded value exclusion case id %d' % case)
+
     def test_query_and_fragment_values_keep_url_structure(self):
         for case, (path, separator) in enumerate((('/p', '?'), ('', '?'),
                                                 ('/p', '#'), ('', '#'))):
@@ -114,7 +146,7 @@ class QueryAtDocumentationTests(unittest.TestCase):
                         'release order case id 0')
         unreleased = changelog.split('## 0.3.0', 1)[0]
         entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
-        required = ['T86', 'T85', 'T84', 'T83', 'T82', 'T81', 'T80', 'T79']
+        required = ['T88', 'T87', 'T86', 'T85', 'T84', 'T83', 'T82', 'T81', 'T80', 'T79']
         for case, entry in enumerate(required):
             self.assertTrue(entry in entries, 'task entry presence case id %d' % case)
         indices = [entries.index(entry) for entry in required]
@@ -124,18 +156,21 @@ class QueryAtDocumentationTests(unittest.TestCase):
         self.assertTrue(all(left > right for left, right in zip(numbers, numbers[1:])),
                         'descending task numbers case id 0')
         source = (ROOT / 'plugins/orcexe/src/orcexe/redact.py').read_text()
-        self.assertTrue(any('%40' in line and 'gap' in line.lower()
-                            for line in source.splitlines() if line.lstrip().startswith('#')),
+        self.assertTrue(not any('%40' in line and 'gap' in line.lower()
+                                for line in source.splitlines() if line.lstrip().startswith('#')),
                         'encoded at gap case id 0')
 
-    def test_t87_is_the_first_unreleased_entry(self):
+    def test_t88_and_t87_unreleased_headings_are_present(self):
         changelog = (ROOT / 'CHANGELOG.md').read_text()
         unreleased = changelog.split('## Unreleased\n', 1)[1].split('\n## ', 1)[0]
         headings = re.findall(r'^### .+$', unreleased, re.M)
-        self.assertTrue(bool(headings) and headings[0] ==
-                        '### T87 — Claude executor Bash allowlist reverted: '
-                        "executor processes run outside orcexe's OS sandbox",
-                        'Bash denial changelog case id 0')
+        required = (
+            '### T88 — Redact percent-encoded at signs in URL query/fragment email values.',
+            '### T87 — Claude executor Bash allowlist reverted: '
+            "executor processes run outside orcexe's OS sandbox",
+        )
+        for case, heading in enumerate(required):
+            self.assertTrue(heading in headings, 'task heading presence case id %d' % case)
 
     def test_reason_details_load_defaults_and_skill_size(self):
         for case, name in enumerate(('README.md', 'plugins/orcexe/skills/orcexe/SKILL.md')):

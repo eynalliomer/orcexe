@@ -163,7 +163,6 @@ _EMAIL_BODY = _EMAIL_LOCAL.pattern + r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9
 _EMAIL = re.compile(r"(?<![A-Za-z0-9.!#$%&'*+/=?^_`~@-])" + _EMAIL_BODY)
 _URL_EMAIL = re.compile(_EMAIL_BODY)
 _URL_VALUE = re.compile(r'[^&;=]+')
-# Known gap: percent-encoded '%40' is not decoded for email detection.
 _HEADER = re.compile(r'''(?P<quote>["'`]?)(?<![\w.-])(?P<name>(?:(?:export|set)[ \t]+)?(?:\$env:|\$|--)?[A-Za-z0-9_][A-Za-z0-9_.-]*)(?P=quote)[ \t]*(?P<sep>:=|=>|=(?!=[ \t])|:(?![=:]))[ \t]*''')
 _VALUE = re.compile(r'''"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|`(?:\\[^\r\n]|[^`\\\r\n])*`''')
 _PLAIN = re.compile(r'''[^\s,;&<>"'`]+''')
@@ -530,6 +529,12 @@ def _url_emails(text):
                 email = _URL_EMAIL.match(part, local.start())
                 if email:
                     yield value.start() + email.start(), value.start() + email.end(), 'email'
+            if '%40' in part.lower():
+                candidate = re.sub('%40', chr(64), part, flags=re.I)
+                for local in _EMAIL_LOCAL.finditer(candidate):
+                    if _URL_EMAIL.match(candidate, local.start()):
+                        yield value.start(), value.end(), 'email'
+                        break
 
 
 def _detect(text, *, url_email_kind='email'):

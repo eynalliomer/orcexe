@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T88 — Redact percent-encoded at signs in URL query/fragment email values.
+
 ### T87 — Claude executor Bash allowlist reverted: executor processes run outside orcexe's OS sandbox
 
 ### T86 — Redact query/fragment email values while preserving URL structure and colon-bearing userinfo.
