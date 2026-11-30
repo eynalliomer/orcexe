@@ -316,6 +316,21 @@ def contract_approvals(plan, records):
             for key, item in records.items() if item['state'] in PARKED and item['proposal']]
 
 
+def _probe_unavailable(plan, log):
+    """Find a missing load probe using the same plan ownership as task_records."""
+    identifier = plan['plan_id']
+    tasks = {t['id'] for t in plan['tasks']}
+    owners = {}
+    for record in log.records():
+        key, event, data = record['task'], record['event'], record['data']
+        if event == 'contract.frozen':
+            owners[key] = data['plan_id']
+        if (key in tasks and event == 'load_probe_unavailable'
+                and data.get('plan_id', owners.get(key, identifier)) == identifier):
+            return True
+    return False
+
+
 def status(main, plan, log):
     from orcexe import planning
     records = task_records(plan, log)
@@ -323,7 +338,7 @@ def status(main, plan, log):
     revoked = plan.get('status') == 'approved' and planning.revoked(plan['plan_id'], log)
     result = dict(schema='orcexe.status.v1', plan_id=plan['plan_id'],
                   plan_status='revoked' if revoked else plan['status'], tasks=public_tasks(records, main),
-                  land=land(main, plan, log))
+                  land=land(main, plan, log), load_probe_unavailable=_probe_unavailable(plan, log))
     approvals = contract_approvals(plan, records)
     if approvals:
         result['contract_approvals'] = approvals
@@ -346,6 +361,8 @@ def render(plan, result):
         values = (item['task_id'], lanes[item['task_id']], item['state'], item['attempts'], item['reason'] or '-',
                   item.get('l1_basis') or '-')
         lines.append('| ' + ' | '.join(str(v).replace('|', '&#124;').replace('\n', ' ') for v in values) + ' |')
+    if result.get('load_probe_unavailable'):
+        lines += ['', 'Load probe unavailable on this host: the load wait was skipped (no os.getloadavg).']
     approvals = _approval_lines(result)
     if approvals:
         lines += [''] + approvals

@@ -731,8 +731,10 @@ command. It lives in the main repository, outside agent worktrees.
 `orcexe status` is read-only, uses no model and needs no dispatch lock. It reads
 task states from the ledger, ignoring status.md and agent claims. Its JSON
 schema is `orcexe.status.v1`: `plan_id`, `plan_status` (the saved plan's approval
-status), `tasks` (the same item shape), and nullable `land`. Pending tasks have
-zero attempts. Failed preconditions print `not_seen: <reason>` on stderr.
+status), `tasks` (the same item shape), nullable `land`, and the always-present
+boolean `load_probe_unavailable` (true when a task of this plan recorded that the
+load probe was unavailable). Pending tasks have zero attempts. Failed preconditions
+print `not_seen: <reason>` on stderr.
 
 <!-- planrun-exit-reasons -->
 | Reason | Code | Meaning |

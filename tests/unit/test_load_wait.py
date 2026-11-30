@@ -192,6 +192,7 @@ class LoadWaitTests(unittest.TestCase):
 
 class LoadWaitCliTests(TaskFixture):
     invoke_plan = test_planrun.PlanRunTests.invoke_plan
+    status = test_planrun.PlanRunTests.status
 
     def setUp(self):
         super().setUp()
@@ -201,6 +202,63 @@ class LoadWaitCliTests(TaskFixture):
                                   side_effect=AssertionError('real probe forbidden'))
         patch.start()
         self.addCleanup(patch.stop)
+
+    def test_status_reports_missing_probe_once_after_task_table(self):
+        before = self.status()
+        self.assertIs(before['load_probe_unavailable'], False)
+        notice = 'Load probe unavailable on this host: the load wait was skipped (no os.getloadavg).'
+        self.assertNotIn(notice, planrun.render(self.saved, before))
+        records = planrun.task_records(self.saved, self.log())
+        log = self.log()
+        for phase in ('start', 'gate'):
+            planrun.wait(5, phase, log, 'T1', self.saved['plan_id'], loadavg=None)
+
+        after = self.status()
+        self.assertIs(after['load_probe_unavailable'], True)
+        self.assertEqual(after, dict(before, load_probe_unavailable=True))
+        self.assertEqual(planrun.task_records(self.saved, log), records)
+        self.assertEqual(set(after), {'schema', 'plan_id', 'plan_status', 'tasks', 'land',
+                                      'load_probe_unavailable'})
+        self.assertEqual(set(after['tasks'][0]), {'task_id', 'state', 'reason', 'attempts', 'l1_basis'})
+        text = planrun.render(self.saved, after)
+        self.assertEqual(text.splitlines().count(notice), 1)
+        self.assertGreater(text.index(notice), text.rindex('|'))
+        with_approval = dict(after, contract_approvals=[dict(task_id='T1', command='approve T1')])
+        text = planrun.render(self.saved, with_approval)
+        self.assertLess(text.index(notice), text.index('Awaiting your contract approval'))
+        os.getloadavg.assert_not_called()
+
+    def test_status_ignores_unavailable_probe_from_other_plan_or_non_plan_task(self):
+        log = self.log()
+        for task_id, plan_id in (('T1', 'other-plan'), ('T99', self.saved['plan_id']), ('T99', None)):
+            with self.subTest(task_id=task_id, plan_id=plan_id):
+                planrun.wait(5, 'start', log, task_id, plan_id, loadavg=None)
+                result = self.status()
+                self.assertIs(result['load_probe_unavailable'], False)
+                self.assertNotIn('Load probe unavailable', planrun.render(self.saved, result))
+
+    def test_status_probe_without_plan_id_inherits_frozen_owner_at_event(self):
+        log = self.log()
+        frozen = dict(plan_id='other-plan', contract_sha256='0' * 64, path='contract.json', head=self.head)
+        log.append('contract.frozen', 'T1', frozen)
+        planrun.wait(5, 'start', log, 'T1', loadavg=None)
+        self.assertIs(self.status()['load_probe_unavailable'], False)
+        log.append('contract.frozen', 'T1', dict(frozen, plan_id=self.saved['plan_id']))
+        # A later owner does not reassign an earlier event to this plan.
+        self.assertIs(self.status()['load_probe_unavailable'], False)
+        planrun.wait(5, 'gate', log, 'T1', loadavg=None)
+        self.assertIs(self.status()['load_probe_unavailable'], True)
+
+    def test_status_probe_explicit_plan_id_overrides_frozen_owner(self):
+        log = self.log()
+        log.append('contract.frozen', 'T1', dict(
+            plan_id='other-plan', contract_sha256='0' * 64, path='contract.json', head=self.head))
+        planrun.wait(5, 'start', log, 'T1', self.saved['plan_id'], loadavg=None)
+        self.assertIs(self.status()['load_probe_unavailable'], True)
+
+    def test_status_probe_without_plan_id_or_frozen_owner_uses_current_plan(self):
+        planrun.wait(5, 'start', self.log(), 'T1', loadavg=None)
+        self.assertIs(self.status()['load_probe_unavailable'], True)
 
     def test_task_and_plan_cli_off_never_probe_sleep_or_record_wait(self):
         probe = Probe()
