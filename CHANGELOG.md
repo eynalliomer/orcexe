@@ -1,5 +1,7 @@
 ## Unreleased
 
+### T94 — Claude Code and Cursor adapters use field-by-field redaction for structured replies.
+
 ### T93 — Redact structured model replies field by field so quoted secret-like names cannot break JSON parsing.
 
 ### T90 — File-set leases in the ledger (groundwork for two parallel writers).

@@ -1,5 +1,6 @@
 """Structured final replies stay parseable; diagnostics retain text redaction."""
 
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'plugins' / 'orcexe' / 'src'))
 
 from orcexe import mapping, proc, redact, task_l1
-from orcexe.adapters import base
+from orcexe.adapters import base, claude_code, codex, cursor
 from orcexe.manifest import load_manifest
 from tests.contract._reference_adapter import ReferenceAdapter
 
@@ -171,9 +172,120 @@ class AdapterRedactionJsonTests(unittest.TestCase):
             events = Path(result['events_path']).read_text(encoding='utf-8').splitlines()
             self.assertTrue(self.parsed(events[0], 83) == redact.redact_obj(event), 'case id 83')
 
-    def test_changelog_starts_unreleased_with_t93_above_t90(self):
+    def publish_final(self, module, text, case):
+        with tempfile.TemporaryDirectory(prefix='orcexe-t94-') as directory:
+            root = Path(directory).resolve()
+            brief = root / 'source.md'
+            brief.write_text('Review the fixture.', encoding='utf-8')
+            adapter = (claude_code.ClaudeCodeAdapter(env={}) if module is claude_code
+                       else cursor.CursorAdapter(env={}))
+            req = base.RunRequest('json-reply', 'T94', adapter.manifest.tool, 'fixture',
+                                  'low', 'review', str(root), str(brief), str(root / 'run'))
+            assignment = 'pass' + 'word' + '=' + 'Synthetic94' + 'ValueMaterial'
+            event = {'type': 'result', 'subtype': 'success', 'is_error': False,
+                     'terminal_reason': 'completed', 'result': assignment}
+            observed = proc.ProcResult('exited', 0, .01, 1, 0, 0,
+                                       assignment, False, None)
+
+            def run(argv, **options):
+                options['on_line'](json.dumps(event))
+                return observed
+
+            head = 'a' * 40
+            with ExitStack() as stack:
+                for name, value in (
+                        ('toplevel', str(root)), ('main_worktree', str(root)),
+                        ('head', head), ('dirty', []), ('fingerprints', {}),
+                        ('changed_since', {'head': head, 'diff_files': [], 'untracked': []})):
+                    stack.enter_context(mock.patch.object(module.gitutil, name, return_value=value))
+                stack.enter_context(mock.patch.object(adapter, 'detect', return_value={
+                    'path': '/fixture/unused', 'version': None}))
+                stack.enter_context(mock.patch.object(adapter, '_ensure_brief_readable'))
+                stack.enter_context(mock.patch.object(adapter, '_extract', return_value={
+                    'final_text': text, 'usage': {}, 'model_actual': None}))
+                stack.enter_context(mock.patch.object(module.proc, 'run', side_effect=run))
+                if module is cursor:
+                    adapter._models = {'fixture': 'Fixture'}
+                    stack.enter_context(mock.patch.object(adapter, '_config_path',
+                                                         return_value=root / 'cli-config.json'))
+                    stack.enter_context(mock.patch.object(adapter, '_snapshot_model'))
+                    stack.enter_context(mock.patch.object(adapter, '_restore_model'))
+                    stack.enter_context(mock.patch.object(cursor.trust, 'project_names',
+                                                         return_value=set()))
+                    stack.enter_context(mock.patch.object(cursor.trust, 'record'))
+                result = adapter.run(req)
+
+            out = Path(result['final_text_path']).read_text(encoding='utf-8')
+            self.assertTrue(result['status'] == 'completed', 'case id %d' % case)
+            self.assertTrue(adapter.final_text(req.run_id) == out, 'case id %d' % case)
+            self.assertTrue(Path(result['stderr_tail_path']).read_text(encoding='utf-8')
+                            == redact.redact_text(assignment), 'case id %d' % case)
+            events = Path(result['events_path']).read_text(encoding='utf-8').splitlines()
+            self.assertTrue(len(events) == 1, 'case id %d' % case)
+            self.assertTrue(self.parsed(events[0], case) == redact.redact_obj(event),
+                            'case id %d' % case)
+            return out
+
+    def test_claude_and_cursor_share_base_final_redaction(self):
+        for case, module in enumerate((claude_code, cursor), 100):
+            self.assertTrue(getattr(module, '_redact_final', None) is base._redact_final,
+                            'case id %d' % case)
+
+    def test_claude_and_cursor_preserve_fenced_decisions_with_call_assignments(self):
+        names = ('pass' + 'word', 'to' + 'ken', 'api' + '_key')
+        case = 110
+        for module in (claude_code, cursor):
+            for name in names:
+                reason = 'Checked `' + name + '=call("sample")`.'
+                values = [
+                    {'schema': 'orcexe.audit.v1', 'verdict': 'pass',
+                     'findings': [{'reason': reason}]},
+                    {'schema': 'orcexe.rubric.v1', 'criteria': [
+                        {'id': 'd1', 'pass': True, 'reason': reason}], 'overall_pass': True}]
+                for value in values:
+                    text = '```json\n' + json.dumps(value) + '\n```'
+                    out = self.publish_final(module, text, case)
+                    self.assertTrue(self.parsed(out, case) == redact.redact_obj(value),
+                                    'case id %d' % case)
+                    case += 1
+
+    def test_claude_and_cursor_mask_json_values_and_keep_exact_text_fallback(self):
+        canary = 'Synthetic94' + 'ValueMaterial'
+        assignment = 'pass' + 'word' + '="' + canary + '"'
+        value = {'reason': 'Observed ' + assignment + '.', 'pass': True}
+        for case, module in enumerate((claude_code, cursor), 130):
+            for fenced in (False, True):
+                text = json.dumps(value)
+                if fenced:
+                    text = '```json\n' + text + '\n```'
+                out = self.publish_final(module, text, case)
+                self.assertTrue(canary not in out, 'case id %d' % case)
+                self.assertTrue(self.parsed(out, case) == redact.redact_obj(value),
+                                'case id %d' % case)
+            text = 'Diagnostic\n' + assignment + '\n'
+            out = self.publish_final(module, text, case)
+            self.assertTrue(canary not in out, 'case id %d' % case)
+            self.assertTrue(out == redact.redact_text(text), 'case id %d' % case)
+
+    def test_codex_review_delegates_to_base_run(self):
+        with tempfile.TemporaryDirectory(prefix='orcexe-t94-') as directory:
+            root = Path(directory).resolve()
+            brief = root / 'source.md'
+            brief.write_text('Review the fixture.', encoding='utf-8')
+            adapter = codex.CodexAdapter(env={})
+            req = base.RunRequest('json-reply', 'T94', adapter.manifest.tool, 'fixture',
+                                  'low', 'review', str(root), str(brief), str(root / 'run'))
+            expected = {'warnings': []}
+            with mock.patch.object(base.Adapter, 'run', return_value=expected) as run:
+                result = adapter.run(req)
+            self.assertTrue(result is expected, 'case id 140')
+            self.assertTrue(run.call_args_list == [mock.call(req)], 'case id 141')
+
+    def test_changelog_starts_unreleased_with_t94_above_t93_and_t90(self):
         text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
-        prefix = ('## Unreleased\n\n### T93 — Redact structured model replies field by field '
+        prefix = ('## Unreleased\n\n### T94 — Claude Code and Cursor adapters use field-by-field '
+                  'redaction for structured replies.\n\n'
+                  '### T93 — Redact structured model replies field by field '
                   'so quoted secret-like names cannot break JSON parsing.\n\n'
                   '### T90 — File-set leases in the ledger (groundwork for two parallel writers).')
         self.assertTrue(text.startswith(prefix), 'case id 90')
