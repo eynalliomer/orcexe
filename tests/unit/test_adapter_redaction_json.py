@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -283,12 +284,36 @@ class AdapterRedactionJsonTests(unittest.TestCase):
 
     def test_changelog_starts_unreleased_with_t94_above_t93_and_t90(self):
         text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
-        prefix = ('## Unreleased\n\n### T94 — Claude Code and Cursor adapters use field-by-field '
-                  'redaction for structured replies.\n\n'
-                  '### T93 — Redact structured model replies field by field '
-                  'so quoted secret-like names cannot break JSON parsing.\n\n'
-                  '### T90 — File-set leases in the ledger (groundwork for two parallel writers).')
-        self.assertTrue(text.startswith(prefix), 'case id 90')
+        self.assertTrue(text.startswith('## Unreleased\n'), 'case id 90')
+        unreleased = text.split('## 0.3.0', 1)[0]
+        entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
+        numbers = [int(entry[1:]) for entry in entries]
+        self.assertTrue(all(left > right for left, right in zip(numbers, numbers[1:])),
+                        'case id 90')
+        required = ['T94', 'T93', 'T90']
+        self.assertTrue(all(entry in entries for entry in required), 'case id 90')
+        indices = [entries.index(entry) for entry in required]
+        self.assertTrue(all(left < right for left, right in zip(indices, indices[1:])),
+                        'case id 90')
+
+    def test_changelog_t96_and_t95_headings_and_behavior_bullets(self):
+        text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+        unreleased = text.split('## 0.3.0', 1)[0]
+        entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
+        self.assertTrue(entries[:3] == ['T96', 'T95', 'T94'], 'case id 91')
+        self.assertTrue('T97' not in entries, 'case id 91')
+        headings = (
+            '### T96 — Show load_probe_unavailable in plan status.',
+            '### T95 — Stop redacting unquoted strong-name assignments whose value is code (brackets).',
+        )
+        for case, heading in enumerate(headings, 92):
+            self.assertTrue(heading + '\n\n' in unreleased, 'case id %d' % case)
+            body = unreleased.split(heading + '\n\n', 1)[1].split('### ', 1)[0]
+            lines = body.rstrip('\n').splitlines()
+            self.assertTrue(body.endswith('\n\n') and 1 <= len(lines) <= 2,
+                            'case id %d' % case)
+            self.assertTrue(all(line.startswith('- ') and '=' not in line for line in lines),
+                            'case id %d' % case)
 
 
 if __name__ == '__main__':

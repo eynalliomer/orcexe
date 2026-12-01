@@ -1,5 +1,14 @@
 ## Unreleased
 
+### T96 — Show load_probe_unavailable in plan status.
+
+- Plan status JSON includes load_probe_unavailable.
+- Status rendering says the load wait was skipped when the host lacks os.getloadavg.
+
+### T95 — Stop redacting unquoted strong-name assignments whose value is code (brackets).
+
+- Names like password stay unredacted when assigned unquoted code containing brackets, such as a call or index.
+
 ### T94 — Claude Code and Cursor adapters use field-by-field redaction for structured replies.
 
 ### T93 — Redact structured model replies field by field so quoted secret-like names cannot break JSON parsing.
