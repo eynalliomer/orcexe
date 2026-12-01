@@ -166,6 +166,11 @@ def read_contract(path, digest):
         value = intake._json(contents.decode('utf-8'))
         if value['schema'] not in ('orcexe.contract.lite.v1', risky.CONTRACT_SCHEMA):
             raise ValueError('contract_tampered')
+        policy = value.get('head_policy', 'exact')
+        if (policy not in ('exact', 'descendant')
+                or value['schema'] == risky.CONTRACT_SCHEMA and policy != 'exact'
+                or policy == 'descendant' and value.get('lane') not in ('fast', 'standard')):
+            raise ValueError('contract_tampered')
         return value
     except (OSError, ValueError, KeyError, UnicodeError, RecursionError):
         raise ValueError('contract_tampered') from None
@@ -237,11 +242,37 @@ _observe_main = FunctionType(do._main_snapshot.__code__,
                             dict(vars(do), _config_snapshot=_config_snapshot))
 
 
-def _main_snapshot(main, wt, dispatch_id):
+def _main_snapshot(main, wt, dispatch_id, *, chain=None):
     snapshot = list(_observe_main(main, dispatch_id))
     ref = ('refs/heads/' + wt.branch).encode()
-    snapshot[2] = tuple(line for line in snapshot[2] if line.split(b' ', 1)[0] != ref)
+    excluded = {ref} | ({chain.encode()} if chain else set())
+    snapshot[2] = tuple(line for line in snapshot[2] if line.split(b' ', 1)[0] not in excluded)
     return tuple(snapshot)
+
+
+def _check_head(main, contract, tip):
+    """Only the explicitly relaxed policy permits a forward chain movement."""
+    try:
+        matches = contract['head'] == tip
+        if not matches and contract.get('head_policy', 'exact') == 'descendant':
+            matches = gitutil.is_ancestor(main, contract['head'], tip)
+    except gitutil.GitError:
+        matches = False
+    if not matches:
+        raise ValueError('plan_stale')
+
+
+def _replay(main, wt, tree, tip, dispatch_id, identity, task, attempt):
+    """Preserve the executor's tree, then apply its diff in a fresh owned checkout."""
+    commit = _commit(main, wt, tree, dispatch_id, identity, task_id=task['id'], goal=task['goal'])
+    spec = do.worktree.Spec(plan='task', task=dispatch_id, tool=wt.spec.tool,
+                           cand='rebase-' + str(attempt))
+    replayed = do.worktree.create(main, spec, base=tip)
+    code, _ = do._git(replayed.path, 'cherry-pick', '--no-commit', commit,
+                      identity=identity, allow_failure=True)
+    if code:
+        raise ValueError('plan_stale')
+    return replayed
 
 
 def _escalation(main, paths):
@@ -320,12 +351,13 @@ def _marks(rubric):
 
 @ledger.in_session
 def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resume=False, constraints=None,
-             _budget=None, load_max=None, _load_probe=None):
+             _budget=None, load_max=None, _load_probe=None, head_policy='exact'):
     """Return a task.v1 summary plus an internal exit_code; never land or print.
 
     ``_budget`` (T61, plan runner only) is asked before every model call this task starts
     (executor, each L1 candidate, each auditor call); a refusal leaves the task interrupted.
     ``_load_probe`` supplies wait's injectable loadavg/sleep/clock keyword hooks.
+    ``head_policy`` is frozen for new contracts; resumes use the frozen policy.
     """
     summary = dict(schema='orcexe.task.v1', task_id=task_id, plan_id=plan_id,
                    state='blocked', reason=None, attempts=0, contract_sha256=None,
@@ -366,7 +398,7 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                 data = dict(plan_id=plan_id, **{'from': state, 'to': final}, reason=reason or final)
                 data.update(extra or {})
                 if final == 'accepted':
-                    planrun.advance(main, plan, accepted_commit, contract['head'])
+                    planrun.advance(main, plan, accepted_commit, wt.base_commit)
                     data['commit'] = accepted_commit
                 log.append('task.state', task_id, data)
                 if final == 'accepted':
@@ -400,6 +432,8 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
         raise do._Cancelled()
 
     try:
+        if head_policy not in ('exact', 'descendant'):
+            raise ValueError('contract_tampered')
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('invalid_timeout')
         threshold = planrun.load_threshold(load_max)
@@ -433,6 +467,8 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             log.verify_head()
             task = _select_task(plan, task_id, log)
         prior = planrun.task_records(plan, log)[task_id]
+        if task['lane'] == 'risky' and head_policy != 'exact':
+            return finish('blocked', 'contract_tampered')
         if prior['state'] in planrun.UNFINISHED and not _resume:
             return finish('blocked', 'run_interrupted')
         selection = task['route']
@@ -486,9 +522,9 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             summary['attempts'] = start
             frozen, state = True, prior['state']
             contract = read_contract(contract_path, digest)
-            if (contract['plan_id'] != plan_id or contract['task_id'] != task_id
-                    or contract['head'] != base):
+            if contract['plan_id'] != plan_id or contract['task_id'] != task_id:
                 raise ValueError('contract_tampered')
+            _check_head(main, contract, base)
             l1_memory = _l1_memory(log, task_id, plan_id, digest, directory, contract['done'])
             actuals = risky.attempt_models(log, task_id, plan_id, digest)
             if contract['lane'] == 'risky':
@@ -501,7 +537,7 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             else:
                 contract = dict(schema='orcexe.contract.lite.v1', task_id=task_id, plan_id=plan_id,
                                 goal=task['goal'], files=task['files'], done=task['done'],
-                                budget=dict(attempts=3), lane=task['lane'], head=base)
+                                budget=dict(attempts=3), lane=task['lane'], head=base, head_policy=head_policy)
             safe_write_json(contract_path, contract, mode=0o600)
             os.chmod(directory.parent, 0o700)
             os.chmod(directory, 0o700)
@@ -515,9 +551,10 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             log.append('contract.frozen', task_id, frozen_data)
         frozen = True
         state = 'contract.frozen'
+        chain = planrun.chain_ref(plan) if contract.get('head_policy', 'exact') == 'descendant' else None
         # P2-2: ledger, head ref and this dispatch's run directory around every external run.
         guard = runguard.Guard(main, main / '.orcexe/runs', log,
-                               main_snapshot=lambda: _main_snapshot(main, wt, dispatch_id))
+                               main_snapshot=lambda: _main_snapshot(main, wt, dispatch_id, chain=chain))
         contract = read_contract(contract_path, digest)
         if start >= contract['budget']['attempts']:
             return finish('exhausted', 'exhausted')
@@ -526,16 +563,17 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                 handlers[sig] = signal.signal(sig, on_signal)
         deferred = True
         try:
+            base = planrun.ensure_chain(main, plan, log)
+            _check_head(main, contract, base)
             wt = do.worktree.create(main, do.worktree.Spec(plan='task', task=dispatch_id, tool=selection['tool']), base=base)
         finally:
             deferred = False
         if received is not None:
             raise do._Cancelled()
-        if wt.base_commit != contract['head']:
-            return finish('rejected', 'plan_stale')
+        _check_head(main, contract, wt.base_commit)
         controls = gate_lite.snapshot_controls(main, wt)
         commands = gate_lite.detect_commands(main, wt.base_commit)
-        main_before = _main_snapshot(main, wt, dispatch_id)
+        main_before = _main_snapshot(main, wt, dispatch_id, chain=chain)
         adapter = {'codex': CodexAdapter, 'claude-code': ClaudeCodeAdapter,
                    'cursor': CursorAdapter}[selection['tool']]()
         executor_adapter = adapter
@@ -699,42 +737,64 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             # Never enter Git with executor-modified controls.
             if gate_lite.snapshot_controls(main, wt) != controls:
                 return finish('rejected', 'git_controls_changed')
-            if _main_snapshot(main, wt, dispatch_id) != main_before:
+            planrun.wait(threshold, 'gate', log, task_id, plan_id, **(_load_probe or {}))
+            if received is not None:
+                raise do._Cancelled()
+            tip = planrun.ensure_chain(main, plan, log)
+            _check_head(main, contract, tip)
+            if _main_snapshot(main, wt, dispatch_id, chain=chain) != main_before:
                 return finish('rejected', 'main_repository_changed')
             observed = task_gate.observe(main, wt, contract['files']['allow'])
-            read_contract(contract_path, digest)
-            if observed['outside']:
-                summary['escalation'] = _escalation(main, observed['outside'])
-                log.append('gate.failed', task_id, dict(plan_id=plan_id, run_id=run_id,
-                           attempt=attempt, reason='outside_allow'))
-                state = 'gate.failed'
-                log.append('lane.escalated', task_id, dict(from_lane=contract['lane'],
-                           to_lane=summary['escalation']['suggested_lane'], reason='outside_allow',
-                           plan_id=plan_id, **summary['escalation']))
-                return finish('rejected', 'outside_allow')
-            paths = {f[k] for f in observed['files'] for k in ('path', 'old_path') if f[k]}
-            if contract['lane'] == 'risky':
-                # T57 §3.1: the risky lane rejects only the frozen forbidden paths; a risk area
-                # the approved allow globs cover is the task's own scope.
-                touched = risky.forbidden_touched(paths, contract['forbidden_paths'])
-            else:
-                touched = risk_areas.touched_paths(main, paths)
-            if touched:
-                summary['escalation'] = dict(suggested_lane='risky', paths=touched)
-                log.append('gate.failed', task_id, dict(plan_id=plan_id, run_id=run_id,
-                           attempt=attempt, reason='risk_path_touched'))
-                state = 'gate.failed'
-                if contract['lane'] != 'risky':
+            # Check scope both before replay (including executor history) and after
+            # it (a merge can follow a rename to a different path).
+            while True:
+                read_contract(contract_path, digest)
+                if observed['outside']:
+                    summary['escalation'] = _escalation(main, observed['outside'])
+                    log.append('gate.failed', task_id, dict(plan_id=plan_id, run_id=run_id,
+                               attempt=attempt, reason='outside_allow'))
+                    state = 'gate.failed'
                     log.append('lane.escalated', task_id, dict(from_lane=contract['lane'],
-                               to_lane='risky', reason='risk_path_touched',
+                               to_lane=summary['escalation']['suggested_lane'], reason='outside_allow',
                                plan_id=plan_id, **summary['escalation']))
-                return finish('rejected', 'risk_path_touched')
-            if 'pipes_held' in result['warnings']:
-                return finish('rejected', 'pipes_held')
+                    return finish('rejected', 'outside_allow')
+                paths = {f[k] for f in observed['files'] for k in ('path', 'old_path') if f[k]}
+                if contract['lane'] == 'risky':
+                    # T57 §3.1: the risky lane rejects only the frozen forbidden paths; a risk area
+                    # the approved allow globs cover is the task's own scope.
+                    touched = risky.forbidden_touched(paths, contract['forbidden_paths'])
+                else:
+                    touched = risk_areas.touched_paths(main, paths)
+                if touched:
+                    summary['escalation'] = dict(suggested_lane='risky', paths=touched)
+                    log.append('gate.failed', task_id, dict(plan_id=plan_id, run_id=run_id,
+                               attempt=attempt, reason='risk_path_touched'))
+                    state = 'gate.failed'
+                    if contract['lane'] != 'risky':
+                        log.append('lane.escalated', task_id, dict(from_lane=contract['lane'],
+                                   to_lane='risky', reason='risk_path_touched',
+                                   plan_id=plan_id, **summary['escalation']))
+                    return finish('rejected', 'risk_path_touched')
+                if 'pipes_held' in result['warnings']:
+                    return finish('rejected', 'pipes_held')
+                if tip == wt.base_commit:
+                    break
+                _check_head(main, dict(contract, head=wt.base_commit), tip)
+                old_base = wt.base_commit
+                deferred = True
+                try:
+                    wt = _replay(main, wt, observed['tree'], tip, dispatch_id, identity, task, attempt)
+                finally:
+                    deferred = False
+                controls = gate_lite.snapshot_controls(main, wt)
+                main_before = _main_snapshot(main, wt, dispatch_id, chain=chain)
+                commands = gate_lite.detect_commands(main, wt.base_commit)
+                observed = task_gate.observe(main, wt, contract['files']['allow'])
+                read_contract(contract_path, digest)
+                log.append('task.rebased', task_id, dict(plan_id=plan_id, **{'from': old_base, 'to': tip}))
             # A later attempt in this worktree is gated on the cumulative tree:
             # finding the work already done (empty_diff) is not itself a failure.
             retry = attempt > start + 1
-            planrun.wait(threshold, 'gate', log, task_id, plan_id, **(_load_probe or {}))
             if received is not None:
                 raise do._Cancelled()
             if contract['lane'] == 'fast':
@@ -818,7 +878,8 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
                             log.append('l1.started', task_id, dict(plan_id=plan_id, run_id=run_id,
                                 attempt=attempt, tool=candidate['tool'], model=candidate['model'],
                                 basis=candidate['l1_basis'], call=call))
-                            evaluation = task_l1.evaluate(repo_path=main, tree=tree, contract=contract,
+                            evaluation = task_l1.evaluate(repo_path=main, tree=tree,
+                                contract=dict(contract, head=wt.base_commit),
                                 gate=gate, l0=l0, selection=candidate,
                                 adapter=guard.wrap(evaluator_adapters[candidate['tool']], with_main=True), run_dir=attempt_dir,
                                 run_id=run_id, activate=activate, timeout_s=timeout, call=call)

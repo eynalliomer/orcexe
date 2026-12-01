@@ -36,6 +36,7 @@ def register(ledger):
         # T60: a risky contract also binds its approval hash and the chain tip it froze on.
         'contract.frozen': _OptionalShape(dict(plan_id='text', contract_sha256='sha256', path='text', head='text'),
                                           approval_sha256='sha256', base='text'),
+        'task.rebased': _OptionalShape({'from': 'text', 'to': 'text'}, plan_id='text'),
         # T60 (T57 §3.2): a per-task contract proposal awaiting the human, and its anchored approval.
         'contract.proposed': dict(plan_id='text', approval_sha256='sha256', path='text'),
         'contract.approved': dict(plan_id='text', approval_sha256='sha256', decision_id='text'),

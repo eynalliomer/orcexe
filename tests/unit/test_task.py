@@ -271,7 +271,7 @@ class TaskTests(TaskFixture):
             self.assertEqual(contract, dict(schema='orcexe.contract.lite.v1', task_id='T1',
                 plan_id=self.saved['plan_id'], goal=self.saved['tasks'][0]['goal'],
                 files=self.saved['tasks'][0]['files'], done=self.saved['tasks'][0]['done'],
-                budget={'attempts': 3}, lane='standard', head=self.head))
+                budget={'attempts': 3}, lane='standard', head=self.head, head_policy='exact'))
             self.assertEqual((req.tool, req.model, req.effort, req.timeout_s),
                              ('codex', 'gpt-6.1-sol', 'high', 30))
         code, result, error = self.invoke(before=before)

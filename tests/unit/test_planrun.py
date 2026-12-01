@@ -141,6 +141,31 @@ class PlanRunTests(TaskFixture):
         self.assertEqual(self.git_run(self.main, 'rev-parse', planrun.chain_ref(self.saved) + '~2').strip(), self.head)
         self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), self.head)
 
+    def test_dispatch_stays_sequential_and_leaves_head_policy_to_run_task(self):
+        self.docs([plan_task(), plan_task('T2')])
+        real = task.run_task
+        active, completed = [], []
+        def run(*args, **kwargs):
+            self.assertEqual(active, [])
+            self.assertNotIn('head_policy', kwargs)
+            if args[1] == 'T2':
+                self.assertEqual(completed, ['T1'])
+            active.append(args[1])
+            try:
+                result = real(*args, **kwargs)
+                self.assertEqual(result['state'], 'accepted', result)
+                completed.append(args[1])
+                return result
+            finally:
+                active.pop()
+        with mock.patch.object(task, 'run_task', side_effect=run):
+            code, result, error = self.invoke_plan()
+        self.assertEqual((code, result['state'], error), (0, 'completed', ''), result)
+        self.assertEqual(completed, ['T1', 'T2'])
+        for record in self.log().records(event='contract.frozen'):
+            contract = json.loads((self.main / record['data']['path']).read_text())
+            self.assertEqual(contract['head_policy'], 'exact')
+
 
     # T60: risky is runnable (K18 a); this T59 test keeps lane_not_supported via the K18 (b) fallback.
     @mock.patch.object(planning, 'SUPPORTED_LANES', ('fast', 'standard'))

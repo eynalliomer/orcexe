@@ -176,6 +176,15 @@ def head(path):
     return None
 
 
+def is_ancestor(path, ancestor, descendant):
+    result, _ = _git(path, "merge-base", "--is-ancestor", ancestor, descendant,
+                     allow_failure=True)
+    if result.returncode not in (0, 1):
+        raise GitError("Cannot determine ancestry", result.returncode,
+                       _diagnostic(result.stderr_tail, path))
+    return result.returncode == 0
+
+
 def is_runner_leftover(name):
     """Recognize test-runner paths; callers must restrict this to untracked files."""
     parts = name.split('/')

@@ -46,7 +46,7 @@ CONSTRAINT_CAP = 300
 L1_REQUIRED_BASIS = 'cross_family'
 # The approval hash covers exactly these proposal fields (T57 §3.2 item 1); base is outside.
 APPROVAL_FIELDS = ('plan_id', 'task_id', 'goal', 'files', 'done', 'notes_sha256', 'risk', 'forbidden_paths',
-                   'executor', 'auditor', 'human_constraints', 'budget', 'head')
+                   'executor', 'auditor', 'human_constraints', 'budget', 'head', 'head_policy')
 AREA_PREFIXES = ('cli:risk_path:', 'cli:risk_map:', 'cli:do_not_touch:', 'cli:risk_glob_unusable:',
                  'cli:risk_map_invalid:')
 # Results that say nothing about the work (T57 §3.5): never a failure class.
@@ -64,7 +64,8 @@ def _canonical(value):
 
 
 def approval_sha256(fields):
-    return hashlib.sha256(_canonical({k: fields[k] for k in APPROVAL_FIELDS}).encode('utf-8')).hexdigest()
+    return hashlib.sha256(_canonical({k: fields.get(k, 'exact') if k == 'head_policy' else fields[k]
+                                      for k in APPROVAL_FIELDS}).encode('utf-8')).hexdigest()
 
 
 def approve_command(plan_id, task_id, digest):
@@ -196,7 +197,7 @@ def proposal_fields(main, plan, task, auditor, constraints):
                 done=task['done'], notes_sha256=hashlib.sha256(notes.encode('utf-8')).hexdigest(),
                 risk=risk_of(task), forbidden_paths=forbidden_paths(main, task),
                 executor=dict(tool=selection['tool'], model=selection['model']), auditor=auditor,
-                human_constraints=list(constraints), budget=budget(), head=plan['head'])
+                human_constraints=list(constraints), budget=budget(), head=plan['head'], head_policy='exact')
 
 
 def _auditor_bound(task):
@@ -239,10 +240,14 @@ def _read_proposal(main, proposed):
             return None
         value = json.loads(path.read_text(encoding='utf-8'))
         fields = value['fields']
+        if fields.get('head_policy', 'exact') != 'exact':
+            raise ValueError('contract_tampered')
         if value.get('schema') != PROPOSAL_SCHEMA or approval_sha256(fields) != proposed['approval_sha256']:
             return None
         return fields
-    except (OSError, ValueError, KeyError, TypeError, UnicodeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError, RecursionError) as error:
+        if str(error) == 'contract_tampered':
+            raise
         return None
 
 
@@ -269,12 +274,14 @@ def _anchored_approval(directory, plan, task_id, digest, log, view):
     return None
 
 
-def contract_gate(main, plan, task, log, prior_state, constraints=None):
+def contract_gate(main, plan, task, log, prior_state, constraints=None, *, head_policy='exact'):
     """T57 §3.2: propose, or confirm the anchored approval of the current proposal.
 
     Returns ``dict(status='approved'|'unapproved', approval_sha256, path, fields, changed)``.
     A matching decision record without its ledger anchor raises ``state_tampered``.
     """
+    if head_policy != 'exact':
+        raise ValueError('contract_tampered')
     directory = Path(main) / '.orcexe'
     plan_id, task_id = plan['plan_id'], task['id']
     view = _contract_view(log, plan_id, task_id)
@@ -292,6 +299,8 @@ def contract_gate(main, plan, task, log, prior_state, constraints=None):
         fields = saved
     else:
         fields = dict(fixed, auditor=_auditor_bound(task), human_constraints=list(constraints))
+    if fields.get('head_policy', 'exact') != 'exact':
+        raise ValueError('contract_tampered')
     digest = approval_sha256(fields)
     path = proposal_path(main, plan_id, task_id)
     result = dict(status='unapproved', approval_sha256=digest, path=path.relative_to(main).as_posix(),
@@ -318,9 +327,12 @@ def contract_gate(main, plan, task, log, prior_state, constraints=None):
 
 
 def frozen_contract(fields, base, digest):
+    if fields.get('head_policy', 'exact') != 'exact' or approval_sha256(fields) != digest:
+        raise ValueError('contract_tampered')
     contract = dict(schema=CONTRACT_SCHEMA, task_id=fields['task_id'], plan_id=fields['plan_id'],
                     goal=fields['goal'], files=fields['files'], done=fields['done'], budget=dict(fields['budget']),
-                    lane='risky', head=base, base=base, notes_sha256=fields['notes_sha256'], risk=fields['risk'],
+                    lane='risky', head=base, base=base, head_policy='exact',
+                    notes_sha256=fields['notes_sha256'], risk=fields['risk'],
                     forbidden_paths=fields['forbidden_paths'], executor=fields['executor'],
                     auditor=fields['auditor'], l1_required_basis=L1_REQUIRED_BASIS,
                     human_constraints=fields['human_constraints'], approval_sha256=digest)
