@@ -242,10 +242,12 @@ _observe_main = FunctionType(do._main_snapshot.__code__,
                             dict(vars(do), _config_snapshot=_config_snapshot))
 
 
-def _main_snapshot(main, wt, dispatch_id, *, chain=None):
+def _main_snapshot(main, wt, dispatch_id, *, chain=None, sibling_ref=None):
     snapshot = list(_observe_main(main, dispatch_id))
     ref = ('refs/heads/' + wt.branch).encode()
     excluded = {ref} | ({chain.encode()} if chain else set())
+    if sibling_ref is not None:
+        excluded.add(sibling_ref.encode())
     snapshot[2] = tuple(line for line in snapshot[2] if line.split(b' ', 1)[0] not in excluded)
     return tuple(snapshot)
 
