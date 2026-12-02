@@ -15,6 +15,8 @@ to that directory. Git path lists are repository-root-relative, never artifacts.
 
 from abc import ABC, abstractmethod
 from collections import Counter, deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import math
@@ -46,20 +48,51 @@ _KEYS = set(_STRINGS + _NULLABLE_STRINGS + _LISTS) | set(_ARTIFACTS) | {
     "exit_code", "signal", "self_report", "usage", "cost", "quota_after", "duration_ms"}
 
 
-def _redact_final(text):
-    """Redact complete JSON replies without treating their syntax as value text."""
+_FINAL_REDACTION_WARNINGS = ContextVar("final_redaction_warnings", default=None)
+
+
+@contextmanager
+def _collect_final_redaction_warnings(warnings):
+    """Keep the one-argument redactor lifecycle call, including concurrent runs."""
+    context_state = _FINAL_REDACTION_WARNINGS.set(warnings)
+    try:
+        yield
+    finally:
+        _FINAL_REDACTION_WARNINGS.reset(context_state)
+
+
+def _redact_final(text, warnings=None):
+    """Return only redacted text; optionally collect secret-free diagnostics."""
+    if warnings is None:
+        warnings = _FINAL_REDACTION_WARNINGS.get()
+    return _redact_final_with_reason(text, warnings)[0]
+
+
+def _redact_final_with_reason(text, warnings=None):
+    """Redact complete JSON replies and identify the stage that chose fallback."""
+    reason = "reparse_failed"
+    parse_error = None
     try:
         # mapping imports adapters; defer this import until initialization is done.
         from orcexe import mapping
 
         inner = text.strip()
+        if not inner:
+            return redact.redact_text(text), "empty"
         fenced = not inner.startswith("{")
         if fenced:
             lines = inner.split("\n")
+            if "```json" not in lines:
+                return redact.redact_text(text), "not_json_shape"
             if lines[0] != "```json" or lines[-1] != "```":
-                return redact.redact_text(text)
+                reason = "prose_outside_fence"
+                raise ValueError("incomplete JSON fence")
             inner = "\n".join(lines[1:-1])
-        value = mapping.parse_strict_json_output(text)
+        try:
+            value = mapping.parse_strict_json_output(text)
+        except Exception as error:
+            reason, parse_error = "strict_parse_failed", error
+            raise
         obj = redact.redact_obj(value)
         # Redacted keys can collide, including inside lists or nested objects.
         pending = [(value, obj)]
@@ -67,6 +100,7 @@ def _redact_final(text):
             before, after = pending.pop()
             if isinstance(before, (dict, list)):
                 if type(after) is not type(before) or len(before) != len(after):
+                    reason = "key_collision"
                     raise ValueError("redacted container changed shape")
                 if isinstance(before, dict):
                     pending.extend(zip(before.values(), after.values()))
@@ -91,9 +125,24 @@ def _redact_final(text):
         if fenced:
             out = "```json\n" + out + "\n```"
         mapping.parse_strict_json_output(out)
-        return out
+        return out, "structured"
     except Exception:
-        return redact.redact_text(text)
+        if warnings is not None:
+            warning = "final_redaction_fallback:" + reason
+            if parse_error is not None:
+                warning += ":" + type(parse_error).__name__
+                if isinstance(parse_error, mapping.ManagerOutputInvalid):
+                    # Never format exception messages or arbitrary detail. Only
+                    # these rule tokens are emitted by the strict parser.
+                    detail = getattr(parse_error, "detail", None)
+                    if isinstance(detail, str):
+                        match = re.fullmatch(
+                            r"output (expected_string|too_long|invalid_json)"
+                            r"(?: \([0-9]+ > [0-9]+\))?", detail)
+                        if match:
+                            warning += ":" + match[1]
+            warnings.append(warning)
+        return redact.redact_text(text), reason
 
 
 def _write_parent(path):
@@ -538,7 +587,8 @@ class Adapter(ABC):
         actual = extracted.get("model_actual")
         if actual is not None and actual != req.model:
             warnings.append("model_mismatch")
-        final_text = _redact_final(extracted.get("final_text") or "")
+        with _collect_final_redaction_warnings(warnings):
+            final_text = _redact_final(extracted.get("final_text") or "")
         # Tool-written final files are not trusted as a second status channel.
         # T55: decisions use this in-memory copy; final.md is evidence only.
         self._remember_final(req.run_id, final_text)

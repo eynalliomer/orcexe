@@ -21,7 +21,8 @@ from orcexe.adapters.base import (safe_write_text, safe_write_json, safe_append_
 
 from orcexe import gitutil, proc, redact
 from orcexe.adapters.base import (Adapter, RunRequest, validate_run_result,
-                                  _ARTIFACTS, _USAGE as _RESULT_USAGE, _require, _redact_final)
+                                  _ARTIFACTS, _USAGE as _RESULT_USAGE, _require, _redact_final,
+                                  _collect_final_redaction_warnings)
 from orcexe.manifest import load_manifest
 
 
@@ -449,7 +450,8 @@ class ClaudeCodeAdapter(Adapter):
         actual = extracted.get("model_actual")
         if actual is not None and actual != req.model:
             warnings.append("model_mismatch")
-        final_text = _redact_final(extracted.get("final_text") or "")
+        with _collect_final_redaction_warnings(warnings):
+            final_text = _redact_final(extracted.get("final_text") or "")
         # Tool-written final files are not trusted as a second status channel.
         # T55: decisions use this in-memory copy; final.md is evidence only.
         self._remember_final(req.run_id, final_text)
