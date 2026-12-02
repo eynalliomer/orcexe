@@ -329,6 +329,24 @@ def _yaml_block(text, start, indent):
     return (line_end + 1, end) if end > line_end + 1 else None
 
 
+def _bracket_token_span(text, start):
+    closer = {'(': ')', '[': ']', '{': '}'}[text[start]]
+    cursor = start + 1
+    while cursor < len(text):
+        char = text[cursor]
+        if char == closer:
+            end = cursor + 1
+            if cursor > start + 1 and (end == len(text) or text[end].isspace() or text[end] in ',;'):
+                return start + 1, cursor
+            return None
+        # Stop immediately on code syntax, including assignments whose inner
+        # headers must remain available to the assignment scanner.
+        if char.isspace() or char in ''',;"'`()[]{}=:''':
+            return None
+        cursor += 1
+    return None
+
+
 def _assignments(text):
     consumed = 0
     flat_until = 0
@@ -394,11 +412,16 @@ def _assignments(text):
             start, end = block or _authorization_span(text, start, header)
             kind = 'authorization'
         else:
+            block = None
             if classification == 'strong' and text[start:start + 1] in ('(', '[', '{'):
-                continue
-            block = _yaml_block(text, start, indent) if header.group('sep') == ':' and start >= flat_until else None
-            multiword = 'password' in parts or 'passphrase' in parts
-            start, end = block or _value_span(text, start, multiword)
+                span = _bracket_token_span(text, start)
+                if span is None:
+                    continue
+                start, end = span
+            else:
+                block = _yaml_block(text, start, indent) if header.group('sep') == ':' and start >= flat_until else None
+                multiword = 'password' in parts or 'passphrase' in parts
+                start, end = block or _value_span(text, start, multiword)
             kind = 'assignment'
         consumed = max(consumed, end)
         value = text[start:end]

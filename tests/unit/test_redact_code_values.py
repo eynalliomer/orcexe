@@ -117,6 +117,86 @@ class RedactCodeValuesTests(unittest.TestCase):
             self.assertTrue(out.startswith(prefix + '[REDACTED:'),
                             'provider marker case id %d' % case)
 
+    def test_single_bracketed_tokens_redact_and_are_idempotent(self):
+        case = 600
+        for name in (PASSWORD_NAME, 'pass' + 'phrase', TOKEN_NAME, SECRET_NAME, 'api_' + KEY_NAME):
+            for separator in ('=', ':', ':=', '=>'):
+                for opener, closer in (('(', ')'), ('[', ']'), ('{', '}')):
+                    for suffix in ('', ' ', '\t', '\n', '\r\n', ',', ';', '\u00a0'):
+                        canary = 'CNRY' + str(case) + '0123456789'
+                        prefix = name + ' ' + separator + ' \t' + opener
+                        out = redact_text(prefix + canary + closer + suffix)
+                        self.assertTrue(canary not in out, 'case id %d' % case)
+                        self.assertTrue(out == prefix + MARKER + closer + suffix, 'case id %d' % case)
+                        self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                        case += 1
+
+    def test_code_like_bracket_values_remain_unchanged(self):
+        case = 2000
+        for name in (PASSWORD_NAME, 'pass' + 'phrase', TOKEN_NAME, SECRET_NAME, 'api_' + KEY_NAME):
+            for separator in ('=', ':', ':=', '=>'):
+                prefix = name + ' ' + separator + ' '
+                for opener, closer in (('(', ')'), ('[', ']'), ('{', '}')):
+                    inners = ('', 'a' + ',' + 'b', 'a' + ';' + 'b',
+                              'a' + ' ' + 'b', 'a' + '\t' + 'b', 'a' + '\n' + 'b',
+                              'a' + '\r' + 'b', 'a' + '\u00a0' + 'b',
+                              'x' + '=' + 'y', 'x' + ':' + 'y',
+                              'a' + '(' + 'b' + ')', 'a' + '[' + 'b' + ']',
+                              'a' + '{' + 'b' + '}', MARKER)
+                    values = [opener + inner + closer for inner in inners]
+                    values.extend(opener + quote + 'a' + quote + closer for quote in ('"', "'", '`'))
+                    values.extend((opener + 'a', opener + 'a' + '\n' + closer,
+                                   opener + 'a' + '\r' + closer))
+                    values.extend(opener + 'a' + other for other in (')', ']', '}') if other != closer)
+                    values.extend(opener + 'a' + closer + tail
+                                  for tail in ('(' + 'b' + ')', '.' + 'b', '[' + 'b' + ']', 'b', '=' + 'b'))
+                    for value in values:
+                        text = prefix + value
+                        out = redact_text(text)
+                        self.assertTrue(out == text, 'case id %d' % case)
+                        self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                        case += 1
+
+    def test_bracketed_guarded_tokens_and_existing_markers_are_preserved(self):
+        case = 4000
+        for separator in ('=', ':', ':=', '=>'):
+            prefix = SECRET_NAME + ' ' + separator + ' '
+            values = [MARKER, MARKER + ',' + ' b' + ']']
+            for opener, closer in (('(', ')'), ('[', ']'), ('{', '}')):
+                values.extend(opener + inner + closer
+                              for inner in ('12' + '34', 'tr' + 'ue', 'no' + 'ne', 'x' + 'xx'))
+            for value in values:
+                text = prefix + value
+                out = redact_text(text)
+                self.assertTrue(out == text, 'case id %d' % case)
+                self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                case += 1
+
+    def test_other_bracket_value_paths_are_unchanged(self):
+        case = 5000
+        for separator in ('=', ':', ':=', '=>'):
+            for opener, closer in (('(', ')'), ('[', ']'), ('{', '}')):
+                canary = 'CNRY' + str(case) + '0123456789'
+                value = opener + canary + closer
+                for quote in ('"', "'", '`'):
+                    prefix = SECRET_NAME + ' ' + separator + ' ' + quote
+                    out = redact_text(prefix + value + quote)
+                    self.assertTrue(out == prefix + MARKER + quote, 'case id %d' % case)
+                    self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                    case += 1
+                for name, kind in ((KEY_NAME, 'assignment'), ('Author' + 'ization', 'authorization')):
+                    prefix = name + ' ' + separator + ' '
+                    out = redact_text(prefix + value)
+                    self.assertTrue(out == prefix + '[REDACTED:' + kind + ']', 'case id %d' % case)
+                    self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                    case += 1
+                for block in ('', '|', '>'):
+                    prefix = SECRET_NAME + ': ' + block + '\n'
+                    out = redact_text(prefix + '  ' + value + '\nstatus: ok')
+                    self.assertTrue(out == prefix + MARKER + '\nstatus: ok', 'case id %d' % case)
+                    self.assertTrue(redact_text(out) == out, 'case id %d' % case)
+                    case += 1
+
 
 if __name__ == '__main__':
     unittest.main()
