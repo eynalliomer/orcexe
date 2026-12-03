@@ -300,8 +300,8 @@ class AdapterRedactionJsonTests(unittest.TestCase):
         text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
         unreleased = text.split('## 0.3.0', 1)[0]
         entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
-        self.assertTrue(entries[:3] == ['T96', 'T95', 'T94'], 'case id 91')
-        self.assertTrue('T97' not in entries, 'case id 91')
+        self.assertTrue(entries[entries.index('T96'):entries.index('T96') + 3]
+                        == ['T96', 'T95', 'T94'], 'case id 91')
         headings = (
             '### T96 — Show load_probe_unavailable in plan status.',
             '### T95 — Stop redacting unquoted strong-name assignments whose value is code (brackets).',
@@ -314,6 +314,34 @@ class AdapterRedactionJsonTests(unittest.TestCase):
                             'case id %d' % case)
             self.assertTrue(all(line.startswith('- ') and '=' not in line for line in lines),
                             'case id %d' % case)
+
+    def test_changelog_t104_through_t97_order_behavior_and_bullet_format(self):
+        text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('## Unreleased\n\n'), 'case id 150')
+        unreleased = text.split('## 0.3.0', 1)[0]
+        entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
+        self.assertTrue(entries[:9] == ['T%d' % n for n in range(104, 95, -1)],
+                        'case id 150')
+        headings = (
+            'T104 — Run paired task executors concurrently.',
+            'T103 — Record task pairing decisions with --parallel.',
+            'T102 — Allow explicitly named sibling task activity in run guards.',
+            'T101 — Limit the strong-name bracket skip to code-like values.',
+            'T100 — Report final-redaction fallback reasons.',
+            'T99 — Split task runs into preparation, execution and judging phases.',
+            'T98 — Pin the shared adapter lifecycle with contract tests.',
+            'T97 — Support exact and descendant head_policy contracts.',
+        )
+        sections = unreleased.split('### ')[1:9]
+        for case, (section, heading) in enumerate(zip(sections, headings), 151):
+            self.assertTrue(section.startswith(heading + '\n\n'), 'case id %d' % case)
+            body = section.split('\n\n', 1)[1]
+            lines = body.rstrip('\n').splitlines()
+            self.assertTrue(body.endswith('\n\n') and 1 <= len(lines) <= 3,
+                            'case id %d' % case)
+            self.assertTrue(all(line.startswith('- ') and '=' not in line for line in lines),
+                            'case id %d' % case)
+            self.assertTrue(redact.redact_text(section) == section, 'case id %d' % case)
 
 
 if __name__ == '__main__':

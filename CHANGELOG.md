@@ -1,5 +1,43 @@
 ## Unreleased
 
+### T104 — Run paired task executors concurrently.
+
+- Paired task executor phases run at the same time in two child processes.
+- Gates and acceptance remain sequential in plan order.
+
+### T103 — Record task pairing decisions with --parallel.
+
+- --parallel requires --run and records eligible task pairs as plan.paired events.
+- This initial pairing stage keeps task dispatch sequential.
+
+### T102 — Allow explicitly named sibling task activity in run guards.
+
+- Guards can tolerate verified ledger appends and run-directory changes from one named sibling task, with its branch ref optionally excluded from main snapshots.
+- Guards remain strict by default and continue to reject unrelated changes.
+
+### T101 — Limit the strong-name bracket skip to code-like values.
+
+- Code-like bracketed assignment values stay unredacted, while single bare values inside matching brackets are masked.
+
+### T100 — Report final-redaction fallback reasons.
+
+- Adapter result warnings explain why structured final redaction fell back to whole-text redaction.
+- Reasons omit input values and exception messages while preserving the fallback text.
+
+### T99 — Split task runs into preparation, execution and judging phases.
+
+- Task preparation, executor attempts and judging run as separate phases while preserving lifecycle order and cleanup.
+
+### T98 — Pin the shared adapter lifecycle with contract tests.
+
+- Contract tests check final-text and stderr redaction across Codex, Claude Code and Cursor.
+- The tests enforce the shared run artifact set and first-write order.
+
+### T97 — Support exact and descendant head_policy contracts.
+
+- Contracts default to exact heads; fast and standard tasks can use descendant heads to replay changes onto a newer integration tip before gates run.
+- Risky tasks continue to require exact heads.
+
 ### T96 — Show load_probe_unavailable in plan status.
 
 - Plan status JSON includes load_probe_unavailable.
