@@ -379,10 +379,18 @@ def _prepare_task(ctx):
     ctx.threshold = planrun.load_threshold(ctx.load_max)
     explicit_repo = ctx.repo is not None
     try:
-        repo_path = gitutil.resolve_repo_path(ctx.repo) if explicit_repo else Path.cwd().resolve()
-        if not gitutil.is_repo(repo_path):
-            return ctx.finish('blocked', 'not_a_repository')
-        ctx.main = Path(gitutil.main_worktree(repo_path))
+        if ctx._context is not None:
+            # planrun already resolved and validated this main worktree under its lock.
+            # Do not resolve it again: a temporary directory below another checkout
+            # would otherwise be mistaken for that checkout.
+            ctx.main = Path(ctx.repo).resolve()
+            if not gitutil.is_repo(ctx.main) or Path(gitutil.main_worktree(ctx.main)) != ctx.main:
+                return ctx.finish('blocked', 'not_a_repository')
+        else:
+            repo_path = gitutil.resolve_repo_path(ctx.repo) if explicit_repo else Path.cwd().resolve()
+            if not gitutil.is_repo(repo_path):
+                return ctx.finish('blocked', 'not_a_repository')
+            ctx.main = Path(gitutil.main_worktree(repo_path))
     except gitutil.GitError:
         return ctx.finish('blocked', 'not_a_repository')
     try:
