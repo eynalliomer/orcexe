@@ -500,7 +500,8 @@ def _prepare_task(ctx):
     ctx.contract = read_contract(ctx.contract_path, ctx.digest)
     if ctx.start >= ctx.contract['budget']['attempts']:
         return ctx.finish('exhausted', 'exhausted')
-    if os.name == 'posix' and threading.current_thread() is threading.main_thread():
+    if (not getattr(ctx, 'parent_signals', False) and os.name == 'posix'
+            and threading.current_thread() is threading.main_thread()):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             ctx.handlers[sig] = signal.signal(sig, ctx.on_signal)
     ctx.deferred = True
@@ -516,7 +517,8 @@ def _prepare_task(ctx):
     _check_head(ctx.main, ctx.contract, ctx.wt.base_commit)
     ctx.controls = gate_lite.snapshot_controls(ctx.main, ctx.wt)
     ctx.commands = gate_lite.detect_commands(ctx.main, ctx.wt.base_commit)
-    ctx.main_before = _main_snapshot(ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain)
+    ctx.main_snapshot = lambda: _main_snapshot(ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain)
+    ctx.main_before = ctx.main_snapshot()
     ctx.adapter = {'codex': CodexAdapter, 'claude-code': ClaudeCodeAdapter,
                    'cursor': CursorAdapter}[ctx.selection['tool']]()
     ctx.executor_adapter = ctx.adapter
@@ -594,7 +596,7 @@ def _execute_attempt(ctx, attempt):
         raise do._Cancelled()
     ctx.tip = planrun.ensure_chain(ctx.main, ctx.plan, ctx.log)
     _check_head(ctx.main, ctx.contract, ctx.tip)
-    if _main_snapshot(ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain) != ctx.main_before:
+    if ctx.main_snapshot() != ctx.main_before:
         return ctx.finish('rejected', 'main_repository_changed')
     ctx.observed = task_gate.observe(ctx.main, ctx.wt, ctx.contract['files']['allow'])
 
@@ -970,16 +972,9 @@ def _judge_attempt(ctx, attempt):
         ctx.feedback['audit_findings'] = audit_findings
 
 
-@ledger.in_session
-def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resume=False, constraints=None,
-             _budget=None, load_max=None, _load_probe=None, head_policy='exact'):
-    """Return a task.v1 summary plus an internal exit_code; never land or print.
-
-    ``_budget`` (T61, plan runner only) is asked before every model call this task starts
-    (executor, each L1 candidate, each auditor call); a refusal leaves the task interrupted.
-    ``_load_probe`` supplies wait's injectable loadavg/sleep/clock keyword hooks.
-    ``head_policy`` is frozen for new contracts; resumes use the frozen policy.
-    """
+def _new_task_context(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resume=False,
+                      constraints=None, _budget=None, load_max=None, _load_probe=None, head_policy='exact'):
+    """Build the lifecycle callbacks shared by single and paired dispatch."""
     ctx = _TaskContext(plan_id=plan_id, task_id=task_id, repo=repo, timeout=timeout,
                        _context=_context, _resume=_resume, constraints=constraints, _budget=_budget,
                        load_max=load_max, _load_probe=_load_probe, head_policy=head_policy)
@@ -1042,6 +1037,38 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
         raise do._Cancelled()
 
     ctx.finish, ctx.start_call, ctx.on_signal = finish, start_call, on_signal
+    return ctx
+
+
+def _close_task(ctx):
+    try:
+        if (ctx.received is not None or ctx.summary['state'] == 'interrupted') and ctx.wt is not None:
+            # Cancel has completed before archiving/removing this checkout.
+            do.worktree.remove(ctx.main, ctx.wt, archive_root=ctx.main / '.orcexe/archive')
+        if (ctx._context is None and ctx.plan is not None
+                and ctx.summary['reason'] != 'state_tampered'):
+            planrun.write_status(ctx.main, ctx.plan, ctx.log)
+        if ctx.received is not None:
+            ctx.summary['exit_code'] = 130
+    finally:
+        for sig, handler in ctx.handlers.items():
+            signal.signal(sig, handler)
+        planrun._release(ctx.lock_path, ctx.lock_info)
+
+
+@ledger.in_session
+def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resume=False, constraints=None,
+             _budget=None, load_max=None, _load_probe=None, head_policy='exact'):
+    """Return a task.v1 summary plus an internal exit_code; never land or print.
+
+    ``_budget`` (T61, plan runner only) is asked before every model call this task starts
+    (executor, each L1 candidate, each auditor call); a refusal leaves the task interrupted.
+    ``_load_probe`` supplies wait's injectable loadavg/sleep/clock keyword hooks.
+    ``head_policy`` is frozen for new contracts; resumes use the frozen policy.
+    """
+    ctx = _new_task_context(plan_id, task_id, repo, timeout=timeout, _context=_context,
+                            _resume=_resume, constraints=constraints, _budget=_budget,
+                            load_max=load_max, _load_probe=_load_probe, head_policy=head_policy)
     try:
         outcome = _prepare_task(ctx)
         if outcome is not None:
@@ -1053,7 +1080,7 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
             outcome = _judge_attempt(ctx, attempt)
             if outcome is not None:
                 return outcome
-        return finish('exhausted', 'exhausted')
+        return ctx.finish('exhausted', 'exhausted')
     except (KeyboardInterrupt, do._Cancelled):
         ctx.summary['land'] = None
         return ctx.finish('interrupted', 'cancelled')
@@ -1075,19 +1102,7 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
         ctx.summary['land'] = None
         return ctx.finish('rejected' if ctx.contract_path is not None else 'blocked', 'internal_error')
     finally:
-        try:
-            if (ctx.received is not None or ctx.summary['state'] == 'interrupted') and ctx.wt is not None:
-                # Cancel has completed before archiving/removing this checkout.
-                do.worktree.remove(ctx.main, ctx.wt, archive_root=ctx.main / '.orcexe/archive')
-            if (ctx._context is None and ctx.plan is not None
-                    and ctx.summary['reason'] != 'state_tampered'):
-                planrun.write_status(ctx.main, ctx.plan, ctx.log)
-            if ctx.received is not None:
-                ctx.summary['exit_code'] = 130
-        finally:
-            for sig, handler in ctx.handlers.items():
-                signal.signal(sig, handler)
-            planrun._release(ctx.lock_path, ctx.lock_info)
+        _close_task(ctx)
 
 
 def task_command(args):

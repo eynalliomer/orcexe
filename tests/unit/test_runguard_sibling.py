@@ -369,15 +369,22 @@ class SiblingGuardTests(GitFixture):
                           self.own, with_main=True)
                 guard.check()
 
-    def test_no_production_caller_enables_sibling_support(self):
+    def test_only_pair_guard_enables_sibling_support(self):
         source = Path(runguard.__file__).parent
+        allowed = []
         for path in source.rglob('*.py'):
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.Call):
-                    self.assertFalse({'sibling', 'sibling_ref'} & {kw.arg for kw in node.keywords},
-                                     str(path))
+            tree = ast.parse(path.read_text())
+            helper = next((node for node in tree.body if isinstance(node, ast.FunctionDef)
+                           and node.name == '_sibling_guard' and path == source / 'planrun.py'), None)
+            permitted = set(ast.walk(helper)) if helper is not None else set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and {'sibling', 'sibling_ref'} & {kw.arg for kw in node.keywords}:
+                    self.assertIn(node, permitted, str(path))
+                    allowed.append(ast.unparse(node.func))
+        self.assertCountEqual(allowed, ['runguard.Guard', 'task._main_snapshot'])
         planrun = ast.parse((source / 'planrun.py').read_text())
         run_plan = next(node for node in planrun.body
                         if isinstance(node, ast.FunctionDef) and node.name == 'run_plan')
-        self.assertFalse(any(isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.Await))
+        self.assertFalse(any(isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith, ast.Await))
+                             or isinstance(node, ast.comprehension) and node.is_async
                              for node in ast.walk(run_plan)))

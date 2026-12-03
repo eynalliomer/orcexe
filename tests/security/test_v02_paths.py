@@ -28,7 +28,7 @@ from orcexe.manifest import GLOBAL_FORBIDDEN_ARGV
 # module even when it happens to reuse an already tested low-level helper.
 SPAWN_SITES = {
     'intake': {'_git'}, 'isolation': {'_probe', 'run'}, 'ledger': {'_git'},
-    'task': {'_execute_attempt', '_judge_attempt'}, 'run': {'run_command'}, 'planning': {'_plan_command'}, 'planrun': {'run_plan'}, 'task_l1': {'evaluate'},
+    'task': {'_execute_attempt', '_judge_attempt'}, 'run': {'run_command'}, 'planning': {'_plan_command'}, 'planrun': {'run_plan', '_run_pair'}, 'task_l1': {'evaluate'},
     'risky': {'audit'},
     'task_l0': {'_tests'}, 'gitutil': {'_git'}, 'proc': {'_WindowsJob.stop', 'run'},
     'gate_lite': {'_git_bytes', '_project', '_probe_python'}, 'do': {'_git', '_resolve_identity.config', 'run_do'},
@@ -80,6 +80,7 @@ class InventoryTests(PrivateHomes):
                             ('Popen', 'run', 'call', 'check_call', 'check_output', 'getoutput', 'getstatusoutput')
                             or name.endswith(('proc.run', 'isolation.run'))
                             or name == 'adapter.run' or name.endswith(('mapping.manager_run', 'task.run_task', 'task_l1.evaluate'))
+                            or name == 'process_context.Process'
                             or isinstance(node.func, ast.Attribute) and node.func.attr == 'run'
                             and isinstance(node.func.value, ast.Subscript)):
                         found.setdefault(module, set()).add(function)

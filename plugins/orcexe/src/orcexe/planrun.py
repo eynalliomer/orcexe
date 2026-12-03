@@ -1,7 +1,10 @@
-"""Sequential approved-plan execution and ledger-derived, model-free status."""
+"""Approved-plan execution with ordered acceptance and ledger-derived status."""
 
+from contextlib import ExitStack
 import json
 import math
+import multiprocessing
+from multiprocessing.connection import wait as wait_connections
 import os
 from pathlib import Path
 import shlex
@@ -10,8 +13,9 @@ import sys
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 
-from orcexe import do, fsio, gitutil, globs, intake, isolation, ledger, redact, runguard
+from orcexe import do, fsio, gitutil, globs, intake, isolation, lease, ledger, redact, runguard
 from orcexe.task_events import _OptionalShape
 
 
@@ -513,6 +517,316 @@ def _record_pair(log, candidates, seen, plan_id=None):
     seen.add(marker)
 
 
+def _sibling_guard(ctx, sibling):
+    """The sole production boundary permitting one paired executor's changes."""
+    from orcexe import task
+    ctx.main_snapshot = lambda: task._main_snapshot(
+        ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain, sibling_ref=sibling.branch_ref)
+    ctx.guard = runguard.Guard(ctx.main, ctx.main / '.orcexe/runs', ctx.log,
+                              main_snapshot=ctx.main_snapshot, sibling=sibling)
+    ctx.main_before = ctx.main_snapshot()
+
+
+_EXECUTOR_STATE = ('summary', 'state', 'attempt_open', 'current_request', 'run_id', 'active_run_id',
+                   'attempt_dir', 'contract', 'result', 'actuals', 'tip', 'observed')
+
+
+class _ExecutorLog:
+    """Children observe the real ledger; the lock-owning parent alone appends."""
+
+    def __init__(self, log, connection, ctx):
+        self.log, self.connection, self.ctx = log, connection, ctx
+
+    def __getattr__(self, name):
+        return getattr(self.log, name)
+
+    def append(self, event, task_id, data):
+        self.connection.send(('append', event, task_id, dict(data, plan_id=self.ctx.plan_id),
+                              self.ctx.current_request))
+        record, trusted = self.connection.recv()
+        ledger._remember(self.path, trusted)
+        return record
+
+    def records(self, **options):
+        self.connection.send(('records', options))
+        records, trusted = self.connection.recv()
+        ledger._remember(self.path, trusted)
+        return iter(records)
+
+
+class _ExecutorGuard:
+    """Keep ledger appends outside the guard's multi-read observation windows."""
+
+    def __init__(self, guard, lock):
+        self.guard, self.lock = guard, lock
+
+    def __getattr__(self, name):
+        return getattr(self.guard, name)
+
+    def run(self, call, own, with_main=False):
+        original = self.guard.observe
+        observations, retained = 0, False
+
+        def observe(with_main=False):
+            nonlocal observations, retained
+            self.lock.acquire()
+            observations += 1
+            if observations == 1:
+                try:
+                    return original(with_main)
+                finally:
+                    self.lock.release()
+            # The closing observation and the existing sibling-prefix validation
+            # must see the same tail. The executor call itself holds no lock.
+            retained = True
+            return original(with_main)
+
+        self.guard.observe = observe
+        try:
+            return self.guard.run(call, own, with_main)
+        finally:
+            self.guard.observe = original
+            if retained:
+                self.lock.release()
+
+
+def _execute_child(state, sibling, connection, attempt, transition_lock):
+    """Run just the executor phase; all decisions and lifecycle cleanup stay in the parent."""
+    from orcexe import task
+    ctx = SimpleNamespace(**state)
+    ctx.log = _ExecutorLog(ledger.Ledger(ledger.default_path(ctx.main)), connection, ctx)
+    ctx.adapter = ctx.executor_adapter = {
+        'codex': task.CodexAdapter, 'claude-code': task.ClaudeCodeAdapter,
+        'cursor': task.CursorAdapter}[ctx.selection['tool']]()
+
+    def start_call():
+        connection.send(('call',))
+        if connection.recv() is not None:
+            raise BudgetStop('budget')
+
+    ctx.start_call = start_call
+    ctx.finish = lambda final, reason=None, extra=None: (final, reason, extra)
+    try:
+        before = ctx.main_before
+        _sibling_guard(ctx, sibling)
+        if ctx.main_before != before:
+            raise ValueError('main_repository_changed')
+        ctx.guard = _ExecutorGuard(ctx.guard, transition_lock)
+        outcome = task._execute_attempt(ctx, attempt)
+        connection.send(('done', outcome, {k: getattr(ctx, k) for k in _EXECUTOR_STATE if hasattr(ctx, k)}))
+    except BaseException as error:
+        reason = (ledger.reason(error) if isinstance(error, ledger.LedgerError) else
+                  'state_tampered' if isinstance(error, isolation.StateTampered) else
+                  'budget' if isinstance(error, BudgetStop) else
+                  'cancelled' if isinstance(error, (KeyboardInterrupt, do._Cancelled)) else
+                  str(error) if isinstance(error, ValueError) else 'internal_error')
+        connection.send(('error', reason))
+    finally:
+        connection.close()
+
+
+def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_probe):
+    """Prepare under do.lock, overlap executors, then gate and accept in plan order."""
+    from orcexe import task
+    contexts, leases, children, pipes, outcomes = [], [], [], [], {}
+    handlers, active, stopping = {}, None, False
+
+    def interrupted(signum, frame):
+        if stopping:
+            return
+        if active is not None:
+            active.on_signal(signum, frame)
+        else:
+            raise do._Cancelled()
+
+    process_context = multiprocessing.get_context(
+        'fork' if 'fork' in multiprocessing.get_all_start_methods() else 'spawn')
+    transition_lock = process_context.RLock()
+    try:
+        if os.name == 'posix' and threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                handlers[sig] = signal.signal(sig, interrupted)
+        for key in candidates:
+            ctx = task._new_task_context(plan['plan_id'], key, main, _context=plan, _resume=resume,
+                                         _budget=budget, load_max=load_max, _load_probe=load_probe,
+                                         head_policy='descendant')
+            ctx.parent_signals = True
+            contexts.append(ctx)
+            active = ctx
+            outcome = task._prepare_task(ctx)
+            active = None
+            if outcome is not None:
+                outcomes[key] = outcome
+                continue
+            active, ctx.deferred = ctx, True
+            try:
+                held = lease.acquire(log, key, ctx.contract['files']['allow'], holder=ctx.dispatch_id,
+                                      ttl_s=math.ceil(ctx.timeout) + 60, plan_id=plan['plan_id'])
+                if held is None:
+                    raise ValueError('task_running')
+                leases.append(held)
+            finally:
+                active, ctx.deferred = None, False
+            if ctx.received is not None:
+                raise do._Cancelled()
+        if outcomes:
+            return outcomes
+        siblings = [runguard.Sibling(ctx.task_id, ctx.plan_id, ctx.directory,
+                                     'refs/heads/' + ctx.wt.branch) for ctx in contexts]
+        # Drop callbacks and adapters (which contain locks) so spawn is supported too.
+        omitted = {'finish', 'on_signal', 'start_call', 'main_snapshot', 'guard', 'log',
+                   'adapter', 'executor_adapter', '_budget'}
+        for index, ctx in enumerate(contexts):
+            # Both owned registrations/receipts now exist; freeze controls before
+            # either executor can run, including the second preparation's files.
+            ctx.controls = task.gate_lite.snapshot_controls(main, ctx.wt)
+            _sibling_guard(ctx, siblings[1 - index])
+        for index, ctx in enumerate(contexts):
+            state = {k: v for k, v in vars(ctx).items() if k not in omitted}
+            parent, child = process_context.Pipe()
+            pipes.append(parent)
+            process = process_context.Process(target=_execute_child,
+                args=(state, siblings[1 - index], child, ctx.start + 1, transition_lock))
+            children.append(process)
+            try:
+                process.start()
+            finally:
+                child.close()
+        pending = set(range(2))
+        while pending:
+            for connection in wait_connections([pipes[i] for i in pending], timeout=.05):
+                index = pipes.index(connection)
+                ctx = contexts[index]
+                try:
+                    message = connection.recv()
+                except EOFError:
+                    raise RuntimeError('executor_child_failed') from None
+                if message[0] == 'append':
+                    _, event, key, data, request = message
+                    active, ctx.deferred = ctx, True
+                    try:
+                        # A crashed child may have died inside an observation.
+                        if not transition_lock.acquire(timeout=5):
+                            raise RuntimeError('executor_child_failed')
+                        try:
+                            record = log.append(event, key, data)
+                        finally:
+                            transition_lock.release()
+                        if event == 'attempt.started':
+                            ctx.current_request, ctx.run_id = request, data['run_id']
+                            ctx.summary['attempts'], ctx.state, ctx.attempt_open = data['attempt'], 'running', True
+                        elif event == 'attempt.ended':
+                            ctx.attempt_open = False
+                        connection.send((record, ledger.trusted(log.path)))
+                    finally:
+                        active, ctx.deferred = None, False
+                    if ctx.received is not None:
+                        raise do._Cancelled()
+                elif message[0] == 'call':
+                    reason = budget.refusal() if budget is not None else None
+                    if reason is None and budget is not None:
+                        budget.take()
+                    elif budget is not None:
+                        budget.reason = reason
+                    connection.send(reason)
+                elif message[0] == 'records':
+                    records = list(log.records(**message[1]))
+                    connection.send((records, ledger.trusted(log.path)))
+                elif message[0] == 'error':
+                    if message[1] == 'state_tampered':
+                        raise isolation.StateTampered()
+                    if message[1] == 'budget':
+                        raise BudgetStop('budget')
+                    raise RuntimeError('executor_child_failed')
+                else:
+                    _, outcome, state = message
+                    vars(ctx).update(state)
+                    if outcome is not None and outcome[1] == 'state_tampered':
+                        raise isolation.StateTampered()
+                    outcomes[ctx.task_id] = outcome
+                    pending.remove(index)
+            if any(children[i].exitcode is not None for i in pending):
+                # Drain a final message before declaring an unexpected child exit.
+                if any(not pipes[i].poll() and children[i].exitcode is not None for i in pending):
+                    raise RuntimeError('executor_child_failed')
+        for process in children:
+            process.join(timeout=5)
+            if process.is_alive() or process.exitcode != 0:
+                raise RuntimeError('executor_child_failed')
+        runguard.check_marker(main)
+        for ctx in contexts:
+            if ctx.main_snapshot() != ctx.main_before:
+                raise ValueError('main_repository_changed')
+        for ctx in contexts:
+            # Executor snapshots were checked in the children before any acceptance.
+            # Judging is now exclusive and needs the normal, strict guard again.
+            ctx.main_snapshot = lambda ctx=ctx: task._main_snapshot(
+                ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain)
+            ctx.main_before = ctx.main_snapshot()
+            ctx.guard = runguard.Guard(main, main / '.orcexe/runs', log, main_snapshot=ctx.main_snapshot)
+            attempt = ctx.start + 1
+            outcome = outcomes[ctx.task_id]
+            active = ctx
+            try:
+                if outcome is not None:
+                    outcome = ctx.finish(*outcome)
+                else:
+                    ctx.tip = ensure_chain(main, plan, log)
+                    outcome = task._judge_attempt(ctx, attempt)
+                    while outcome is None and attempt < ctx.contract['budget']['attempts']:
+                        attempt += 1
+                        outcome = task._execute_attempt(ctx, attempt)
+                        if outcome is None:
+                            outcome = task._judge_attempt(ctx, attempt)
+                    if outcome is None:
+                        outcome = ctx.finish('exhausted', 'exhausted')
+            except ValueError as error:
+                if str(error) == 'state_tampered':
+                    raise
+                outcome = ctx.finish('rejected', str(error) if str(error) in task.EXIT_REASONS
+                                     else 'observation_unavailable')
+            outcomes[ctx.task_id] = outcome
+            active = None
+            if outcome['reason'] == 'state_tampered':
+                raise isolation.StateTampered()
+            if ctx.received is not None:
+                raise do._Cancelled()
+            task._read_plan(main, plan['plan_id'], None, log)
+        return outcomes
+    finally:
+        failure = sys.exc_info()[1]
+        stopping = True
+        # Stop both before touching their worktrees, leases, or task lifecycle.
+        for process in children:
+            if process.pid is not None and process.is_alive():
+                process.terminate()
+        for process in children:
+            if process.pid is not None:
+                process.join(timeout=5)
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+        for connection in pipes:
+            connection.close()
+        try:
+            with ExitStack() as cleanup:
+                for token in leases:
+                    cleanup.callback(lease.release, log, token, plan_id=plan['plan_id'])
+                for ctx in contexts:
+                    cleanup.callback(task._close_task, ctx)
+                for ctx in contexts:
+                    if ctx.frozen and ctx.state not in FINAL:
+                        ctx.finish('interrupted', 'budget' if budget is not None and budget.reason else 'cancelled')
+        except (OSError, ValueError, ledger.LedgerError):
+            # Try every cleanup callback, but keep the original stop verdict,
+            # especially state_tampered when the ledger itself is no longer writable.
+            if failure is None:
+                raise
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+
+
 @ledger.in_session
 def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes=None, _clock=time.monotonic,
              load_max=None, _load_probe=None, parallel=False):
@@ -550,10 +864,13 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
         if os.name == 'posix' and threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handlers[sig] = signal.signal(sig, interrupted)
+        handled = set()
         for item in _order(plan):
             records = task_records(plan, log)
             result['tasks'] = public_tasks(records, main)
             key = item['id']
+            if key in handled:
+                continue
             if (key not in plan['approval']['approved'] or
                     (records[key]['state'] in FINAL and not (resume and resumable_timeout(main, records[key])))):
                 continue  # T59: a deferred task is never dispatched; the run ends partial.
@@ -578,6 +895,22 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                     candidates = pair_candidates(plan, records, _pair_load(_load_probe))
                     if candidates and key == candidates[0]:
                         _record_pair(log, candidates, paired, identifier)
+                        if len(candidates) == 2:
+                            try:
+                                outcomes = _run_pair(main, plan, log, candidates, resume=resume, budget=budget,
+                                                     load_max=load_max, load_probe=_load_probe)
+                            except BudgetStop:
+                                break
+                            handled.update(candidates)
+                            for candidate, paired_outcome in outcomes.items():
+                                if task_records(plan, log)[candidate]['state'] == 'pending':
+                                    log.append('task.state', candidate, dict(plan_id=identifier,
+                                        **{'from': 'pending', 'to': paired_outcome['state']},
+                                        reason=paired_outcome['reason'] or paired_outcome['state']))
+                            write_status(main, plan, log)
+                            if budget is not None and budget.reason is not None:
+                                break
+                            continue
                 outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget,
                                         load_max=load_max, _load_probe=_load_probe)
                 if outcome['reason'] == 'state_tampered':
@@ -623,6 +956,13 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
         return result, 2
     except Exception:
         result['reason'] = 'internal_error'
+        if parallel and plan is not None and log is not None:
+            try:
+                records = task_records(plan, log)
+                result.update(state=run_state(records), tasks=public_tasks(records, main),
+                              land=land(main, plan, log))
+            except (ValueError, OSError, ledger.LedgerError):
+                pass
         return result, 70
     finally:
         for sig, handler in handlers.items():
