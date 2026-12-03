@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 import sys
 
-from orcexe import exitcodes, fsio
+# Register additive plan events before any command (including do/history) reads
+# the ledger; those commands may run in a fresh process after a paired plan.
+from orcexe import exitcodes, fsio, planrun
 
 
 def _timeout(value):
@@ -226,6 +228,8 @@ def main(argv=None):
     plan_action.add_argument("--approve", metavar="PLAN_ID")
     plan_action.add_argument("--run", metavar="PLAN_ID")
     plan_parser.add_argument("--resume", action="store_true")
+    plan_parser.add_argument("--parallel", action="store_true",
+                             help="With --run: record safe task pairs (dispatch remains sequential)")
     plan_parser.add_argument("--load-max", type=_load_max, metavar="N",
                              help="With --run: wait for 15-minute load below N (0 disables)")
     plan_parser.add_argument("--max-calls", type=_positive_int, metavar="N",
@@ -355,6 +359,8 @@ def main(argv=None):
             parser.error("--resume requires --run")
         if args.load_max is not None and args.run is None:
             parser.error("--load-max requires --run")
+        if args.parallel and args.run is None:
+            parser.error("--parallel requires --run")
         if (args.max_calls is not None or args.max_minutes is not None) and args.run is None:
             parser.error("--max-calls and --max-minutes require --run")
         if (args.defer is not None or args.open) and args.approve is None:

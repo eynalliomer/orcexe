@@ -11,7 +11,11 @@ import threading
 import time
 import weakref
 
-from orcexe import do, fsio, gitutil, intake, isolation, ledger, redact, runguard
+from orcexe import do, fsio, gitutil, globs, intake, isolation, ledger, redact, runguard
+from orcexe.task_events import _OptionalShape
+
+
+ledger._SHAPES.setdefault('plan.paired', _OptionalShape(dict(paired_with='text'), plan_id='text'))
 
 
 FINAL = frozenset(('accepted', 'exhausted', 'rejected', 'gate_passed', 'blocked', 'diagnosing'))
@@ -438,9 +442,80 @@ def _order(plan):
     return ordered
 
 
+def pair_candidates(plan, records, load):
+    """Return the earliest ready id, plus a safe independent partner if possible.
+
+    This decision is pure: directory inference uses only the declared paths, and
+    unknown load, head policy or overlap safety never grants a pairing.
+    """
+    ordered = _order(plan)
+    ready = [t for t in ordered if t['id'] in plan['approval']['approved']
+             and records[t['id']]['state'] == 'pending'
+             and all(records[d]['state'] == 'accepted' for d in t['depends_on'])]
+    if not ready:
+        return []
+    first = ready[0]
+    result = [first['id']]
+    if (type(load) not in (int, float) or not load < 5
+            or first['lane'] not in ('fast', 'standard') or first.get('head_policy') != 'descendant'):
+        return result
+    ancestors = {}
+    for item in ordered:
+        ancestors[item['id']] = set(item['depends_on'])
+        for dep in item['depends_on']:
+            ancestors[item['id']].update(ancestors[dep])
+    for other in ready[1:]:
+        if (other['lane'] not in ('fast', 'standard') or other.get('head_policy') != 'descendant'
+                or first['id'] in ancestors[other['id']] or other['id'] in ancestors[first['id']]):
+            continue
+        left, right = first['files']['allow'], other['files']['allow']
+        if not left or not right:
+            continue
+        try:
+            # A literal scope can admit descendants via globs.matches, even for
+            # future directories. Treat every literal expansion as a possible
+            # directory so wildcard scopes cannot hide an intersection. No I/O.
+            literals = [value + '/' for pattern in left + right for value in globs.expand(pattern)
+                        if not any(c in value for c in '*?[')]
+            directories = globs.directory_keys(left + right + literals)
+            if any(globs.overlaps(a, b, directories) for a in left for b in right):
+                continue
+        except (ValueError, RecursionError):
+            continue
+        return result + [other['id']]
+    return result
+
+
+def _pair_load(probe):
+    """Resolve wait's loadavg hook without waiting or recording probe events."""
+    loadavg = (probe or {}).get('loadavg', _LAZY_LOADAVG)
+    if loadavg is _LAZY_LOADAVG:
+        loadavg = getattr(os, 'getloadavg', None)
+    if loadavg is None:
+        return None
+    try:
+        return loadavg()[2]
+    except OSError:
+        return None
+
+
+def _record_pair(log, candidates, seen, plan_id=None):
+    """Append one advisory event per unordered pair, only remembering successful writes."""
+    if len(candidates) != 2:
+        return
+    marker = (plan_id, frozenset(candidates))
+    if marker in seen:
+        return
+    data = dict(paired_with=candidates[1])
+    if plan_id is not None:
+        data['plan_id'] = plan_id
+    log.append('plan.paired', candidates[0], data)
+    seen.add(marker)
+
+
 @ledger.in_session
 def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes=None, _clock=time.monotonic,
-             load_max=None, _load_probe=None):
+             load_max=None, _load_probe=None, parallel=False):
     from orcexe import task
     result = dict(schema='orcexe.planrun.v1', plan_id=identifier, state='partial', tasks=[], land=None)
     # T61: without --max-calls/--max-minutes nothing is counted and the result is unchanged.
@@ -469,6 +544,9 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
         if any(t['state'] in UNFINISHED for t in records.values()) and not resume:
             raise ValueError('run_interrupted')
         ensure_chain(main, plan, log)
+        if parallel:
+            paired = {(identifier, frozenset((r['task'], r['data']['paired_with'])))
+                      for r in log.records(event='plan.paired') if r['data'].get('plan_id') == identifier}
         if os.name == 'posix' and threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handlers[sig] = signal.signal(sig, interrupted)
@@ -496,6 +574,10 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                 budget.reason = budget.refusal() or 'max_minutes'
                 break
             else:
+                if parallel:
+                    candidates = pair_candidates(plan, records, _pair_load(_load_probe))
+                    if candidates and key == candidates[0]:
+                        _record_pair(log, candidates, paired, identifier)
                 outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget,
                                         load_max=load_max, _load_probe=_load_probe)
                 if outcome['reason'] == 'state_tampered':
@@ -586,7 +668,8 @@ def _print(result, code, json_output):
 
 def run_command(args):
     result, code = run_plan(args.run, args.repo, resume=args.resume, max_calls=getattr(args, 'max_calls', None),
-                            max_minutes=getattr(args, 'max_minutes', None), load_max=getattr(args, 'load_max', None))
+                            max_minutes=getattr(args, 'max_minutes', None), load_max=getattr(args, 'load_max', None),
+                            parallel=getattr(args, 'parallel', False))
     return _print(result, code, args.json)
 
 
