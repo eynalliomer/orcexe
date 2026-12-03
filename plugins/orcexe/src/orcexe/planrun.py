@@ -670,6 +670,10 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
             if ctx.received is not None:
                 raise do._Cancelled()
         if outcomes:
+            # No paired executor was started: let the regular dispatcher handle
+            # preflight refusals, preserving its state and result semantics.
+            if not any(ctx.frozen for ctx in contexts):
+                return None
             return outcomes
         siblings = [runguard.Sibling(ctx.task_id, ctx.plan_id, ctx.directory,
                                      'refs/heads/' + ctx.wt.branch) for ctx in contexts]
@@ -901,16 +905,17 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                                                      load_max=load_max, load_probe=_load_probe)
                             except BudgetStop:
                                 break
-                            handled.update(candidates)
-                            for candidate, paired_outcome in outcomes.items():
-                                if task_records(plan, log)[candidate]['state'] == 'pending':
-                                    log.append('task.state', candidate, dict(plan_id=identifier,
-                                        **{'from': 'pending', 'to': paired_outcome['state']},
-                                        reason=paired_outcome['reason'] or paired_outcome['state']))
-                            write_status(main, plan, log)
-                            if budget is not None and budget.reason is not None:
-                                break
-                            continue
+                            if outcomes is not None:
+                                handled.update(candidates)
+                                for candidate, paired_outcome in outcomes.items():
+                                    if task_records(plan, log)[candidate]['state'] == 'pending':
+                                        log.append('task.state', candidate, dict(plan_id=identifier,
+                                            **{'from': 'pending', 'to': paired_outcome['state']},
+                                            reason=paired_outcome['reason'] or paired_outcome['state']))
+                                write_status(main, plan, log)
+                                if budget is not None and budget.reason is not None:
+                                    break
+                                continue
                 outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget,
                                         load_max=load_max, _load_probe=_load_probe)
                 if outcome['reason'] == 'state_tampered':
