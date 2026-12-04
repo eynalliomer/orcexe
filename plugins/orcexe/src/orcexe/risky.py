@@ -295,6 +295,11 @@ def contract_gate(main, plan, task, log, prior_state, constraints=None, *, head_
     """
     if head_policy != 'exact':
         raise ValueError('contract_tampered')
+    conflicts = do_not_touch_conflicts(main, task)
+    if conflicts:
+        error = _detail('contract_unapproved', 'do_not_touch_conflict')
+        error.path = conflicts[0]
+        raise error
     directory = Path(main) / '.orcexe'
     plan_id, task_id = plan['plan_id'], task['id']
     view = _contract_view(log, plan_id, task_id)
