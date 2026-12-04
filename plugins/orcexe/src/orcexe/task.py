@@ -212,7 +212,8 @@ def build_brief(contract, notes, feedback=None):
 def _config_snapshot(main):
     """Bind config bytes and publisher directory pointers without following them."""
     root = main / '.orcexe'
-    excluded = {'runs', 'do.lock', 'do.reclaim', 'ledger.jsonl', 'trust-ledger.json', 'env.json'}
+    excluded = {'runs', 'do.lock', 'do.reclaim', 'ledger.jsonl', 'trust-ledger.json',
+                'trust-ledger.json.lock', 'env.json'}
     result = {}
     if root.is_symlink():
         raise ValueError('output_symlink')

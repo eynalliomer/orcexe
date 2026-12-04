@@ -1,11 +1,14 @@
 """Header-only observations and byte-preserving cleanup in private Codex homes."""
 
+import fcntl
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -253,6 +256,123 @@ class TrustTests(unittest.TestCase):
         self.assertEqual(self.record("next")[0]["id"], "TL-0002")
         self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o600)
         self.assertEqual(trust.validate(json.loads(self.ledger.read_text()))["schema"], trust.SCHEMA)
+
+    def test_record_parallel_processes_preserve_both_entries(self):
+        context = multiprocessing.get_context("fork")
+        barrier = context.Barrier(2)
+
+        def record_new(name):
+            original_load = trust._load
+
+            def slow_load(path):
+                data = original_load(path)
+                time.sleep(.05)  # Expose a lost update if loading is not locked.
+                return data
+
+            barrier.wait(timeout=5)
+            with mock.patch.object(trust, "_load", side_effect=slow_load):
+                trust.record(self.ledger, frozenset(), frozenset({name}), name, self.config)
+
+        processes = [context.Process(target=record_new, args=(name,))
+                     for name in ("parallel-a", "parallel-b")]
+        try:
+            for process in processes:
+                process.start()
+            for process in processes:
+                process.join(timeout=5)
+                self.assertEqual(process.exitcode, 0)
+        finally:
+            for process in processes:
+                if process.pid is not None:
+                    if process.is_alive():
+                        process.kill()
+                    process.join(timeout=5)
+
+        data = trust.validate(json.loads(self.ledger.read_text()))
+        self.assertEqual({e["key"] for e in data["entries"]}, {"parallel-a", "parallel-b"})
+        self.assertEqual([e["id"] for e in data["entries"]], ["TL-0001", "TL-0002"])
+        self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o600)
+
+    def test_record_holds_flock_through_load_and_atomic_write(self):
+        lock = self.ledger.with_name(self.ledger.name + ".lock")
+
+        def while_locked(operation, *args, **kwargs):
+            with lock.open("r+") as contender:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return operation(*args, **kwargs)
+
+        original_load = trust._load
+        original_write = trust.fsio.atomic_write_json
+        with mock.patch.object(trust, "_load", side_effect=lambda *a, **kw:
+                               while_locked(original_load, *a, **kw)) as loaded, \
+                mock.patch.object(trust.fsio, "atomic_write_json", side_effect=lambda *a, **kw:
+                                  while_locked(original_write, *a, **kw)) as written:
+            self.record("new")
+        loaded.assert_called_once_with(self.ledger)
+        written.assert_called_once_with(self.ledger, json.loads(self.ledger.read_text()), mode=0o600)
+        self.assertTrue(lock.exists())
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+    def test_record_recovers_lock_after_process_crash(self):
+        context = multiprocessing.get_context("fork")
+
+        def crash_during_record():
+            with mock.patch.object(trust, "_record", side_effect=lambda *a, **kw: os._exit(7)):
+                self.record("interrupted")
+
+        process = context.Process(target=crash_during_record)
+        try:
+            process.start()
+            process.join(timeout=5)
+            self.assertEqual(process.exitcode, 7)
+        finally:
+            if process.pid is not None:
+                if process.is_alive():
+                    process.kill()
+                process.join(timeout=5)
+
+        lock = self.ledger.with_name(self.ledger.name + ".lock")
+        inode = lock.stat().st_ino
+        with mock.patch.object(trust.time, "monotonic", side_effect=[0, 10]):
+            self.assertEqual(self.record("recovered")[0]["id"], "TL-0001")
+        self.assertEqual(lock.stat().st_ino, inode)
+        data = trust.validate(json.loads(self.ledger.read_text()))
+        self.assertEqual([e["key"] for e in data["entries"]], ["recovered"])
+
+    def test_record_times_out_on_held_flock_and_closes_descriptor(self):
+        self.ledger.parent.mkdir(parents=True)
+        lock = self.ledger.with_name(self.ledger.name + ".lock")
+        with lock.open("w+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with mock.patch.object(trust.time, "monotonic", side_effect=[0, 1, 10]), \
+                    mock.patch.object(trust.time, "sleep") as slept, \
+                    mock.patch.object(trust.os, "close", wraps=os.close) as closed, \
+                    mock.patch.object(trust, "_record") as recorded:
+                with self.assertRaisesRegex(trust.TrustError, "^Trust ledger is locked$"):
+                    self.record("blocked")
+            slept.assert_called_once_with(.01)
+            recorded.assert_not_called()
+            closed.assert_called_once()
+            with self.assertRaises(OSError):
+                os.fstat(closed.call_args[0][0])
+            self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.record("later")[0]["id"], "TL-0001")
+
+    def test_record_releases_flock_and_closes_descriptor_on_error(self):
+        with mock.patch.object(trust, "_record", side_effect=trust.TrustError("record failed")), \
+                mock.patch.object(trust.os, "close", wraps=os.close) as closed:
+            with self.assertRaisesRegex(trust.TrustError, "record failed"):
+                self.record("failed")
+        closed.assert_called_once()
+        with self.assertRaises(OSError):
+            os.fstat(closed.call_args[0][0])
+        lock = self.ledger.with_name(self.ledger.name + ".lock")
+        inode = lock.stat().st_ino
+        with lock.open("r+") as contender:
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(self.record("recovered")[0]["id"], "TL-0001")
+        self.assertEqual(lock.stat().st_ino, inode)
 
     def test_validator_rejects_unknown_fields_states_types_and_ids(self):
         self.record("new")

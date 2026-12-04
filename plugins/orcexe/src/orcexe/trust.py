@@ -6,6 +6,10 @@ configuration is never parsed, logged, or included in the ledger/report.
 """
 
 from datetime import datetime, timezone
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import os
 from pathlib import Path
@@ -205,19 +209,37 @@ def record(ledger_path, before, after, run_id, config_path, *, tool="codex", wor
     fsio._make_parents(ledger_path.parent, 0o700)
     lock = ledger_path.with_name(ledger_path.name + ".lock")
     deadline = time.monotonic() + 10
-    while True:
+    if fcntl is None:
+        while True:
+            try:
+                fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise TrustError("Trust ledger is locked")
+                time.sleep(.01)
         try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            break
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise TrustError("Trust ledger is locked")
-            time.sleep(.01)
+            return _record(ledger_path, before, after, run_id, config_path, tool=tool, workspaces=workspaces)
+        finally:
+            os.close(fd)
+            lock.unlink()
+    # Keep the lock inode in place so all writers flock the same file.
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TrustError("Trust ledger is locked")
+                time.sleep(.01)
         return _record(ledger_path, before, after, run_id, config_path, tool=tool, workspaces=workspaces)
     finally:
-        os.close(fd)
-        lock.unlink()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def _record(ledger_path, before, after, run_id, config_path, *, tool, workspaces):

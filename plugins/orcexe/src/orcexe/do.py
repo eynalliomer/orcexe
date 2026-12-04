@@ -209,7 +209,8 @@ def _git(main, *args, index=None, identity=None, allow_failure=False):
 def _config_snapshot(main):
     """Bind all project config bytes, including future config, excluding run state."""
     root = main / ".orcexe"
-    excluded = {"runs", "do.lock", "do.reclaim", "ledger.jsonl", "trust-ledger.json", "env.json"}
+    excluded = {"runs", "do.lock", "do.reclaim", "ledger.jsonl", "trust-ledger.json",
+                "trust-ledger.json.lock", "env.json"}
     result = {}
     if root.is_symlink():
         raise _DoFailure("Unsafe main configuration directory")
