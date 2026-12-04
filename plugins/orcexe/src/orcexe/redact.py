@@ -84,6 +84,13 @@ _PLACEHOLDER = re.compile(r'(?:\$\{[^{}]*\}|\$\{\{[^{}]*\}\}|\$[A-Z_][A-Z0-9_]*|
 _REFERENCE = re.compile(r'(?:(?:self|this)\.[A-Za-z_]\w*|os\.environ(?:\[[^\r\n]*\])?|process\.env(?:\.[A-Za-z_]\w*)?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\([^\r\n]*\)|\[[^\r\n]*\]))')
 _TYPE = re.compile(r'(?:str|string|int|number|bool|boolean|float|bytes)(?:;|\s*=.*)?')
 _GETPASS = re.compile(r'(?:getpass\.)?getpass\([^\r\n]*\)')
+# Repeated arguments own their comma; the optional last argument has none.
+# This keeps whitespace runs from being repartitioned during backtracking.
+_SIMPLE_CALL = re.compile(
+    r'(?P<call>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\([ \t]*'
+    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*,[ \t]*)*'
+    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*)?'
+    r'\))[ \t]*(?:(?:#|//)[^\r\n]*)?(?:\r[ \t\r]*)?\Z')
 
 
 def _entropy(value):
@@ -412,6 +419,18 @@ def _assignments(text):
             start, end = block or _authorization_span(text, start, header)
             kind = 'authorization'
         else:
+            if (classification == 'strong' and header.group('sep') == '='
+                    and header.start('sep') > header.end('name')
+                    and header.end() > header.end('sep')
+                    and start < len(text)
+                    and (text[start].isalpha() or text[start] == '_')):
+                call = _SIMPLE_CALL.match(text, start, line_end)
+                if call and not any(
+                        any(c.isdigit() for c in piece) and any(c.isupper() for c in piece)
+                        for piece in re.split(r'\W+', call.group('call'))):
+                    # Leave inner keyword assignments and comments available
+                    # to the scanner, even when the outer value is code.
+                    continue
             block = None
             if classification == 'strong' and text[start:start + 1] in ('(', '[', '{'):
                 span = _bracket_token_span(text, start)

@@ -56,9 +56,8 @@ EXPECTED_COMPOUNDS = {'apikey': ('api', 'key'), 'accesstoken': ('access', 'token
     'authtoken': ('auth', 'token'), 'refreshtoken': ('refresh', 'token')}
 
 # (1-based fixture line, reason). Known false positives in real stdlib source.
-ACCEPTED_OVERREDACTION = [(296, 'stdlib passwd assigned fallback_getpass expression'),
-                         (311, 'stdlib passwd assigned _raw_input expression'),
-                         (325, 'stdlib passwd assigned fallback_getpass expression')]
+# Lines 296, 311 and 325 (passwd = <plain call>) are no longer over-redacted.
+ACCEPTED_OVERREDACTION = []
 
 
 def rendered(obj):
