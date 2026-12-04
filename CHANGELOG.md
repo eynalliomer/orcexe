@@ -1,5 +1,16 @@
 ## Unreleased
 
+### T106 — Harden parallel plan runs.
+
+- A paired task keeps its file lease across later retry rounds.
+- Trust ledger writes are serialised with a file lock, with the previous lock-file fallback where file locking is unavailable.
+- A risky contract whose allowed paths are in do_not_touch is refused before it is proposed (do_not_touch_conflict).
+
+### T105 — Cancel parallel executors completely; parallel runs are POSIX-only.
+
+- Cancelling a parallel run stops each executor child's process group and the executor CLI it started.
+- Without fork and process groups, --parallel runs tasks sequentially and records plan.parallel_unavailable once.
+
 ### T104 — Run paired task executors concurrently.
 
 - Paired task executor phases run at the same time in two child processes.

@@ -320,7 +320,7 @@ class AdapterRedactionJsonTests(unittest.TestCase):
         self.assertTrue(text.startswith('## Unreleased\n\n'), 'case id 150')
         unreleased = text.split('## 0.3.0', 1)[0]
         entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
-        self.assertTrue(entries[:9] == ['T%d' % n for n in range(104, 95, -1)],
+        self.assertTrue(entries[entries.index('T104'):entries.index('T104') + 9] == ['T%d' % n for n in range(104, 95, -1)],
                         'case id 150')
         headings = (
             'T104 — Run paired task executors concurrently.',
@@ -332,7 +332,8 @@ class AdapterRedactionJsonTests(unittest.TestCase):
             'T98 — Pin the shared adapter lifecycle with contract tests.',
             'T97 — Support exact and descendant head_policy contracts.',
         )
-        sections = unreleased.split('### ')[1:9]
+        first = unreleased.index('### T104')
+        sections = unreleased[first:].split('### ')[1:9]
         for case, (section, heading) in enumerate(zip(sections, headings), 151):
             self.assertTrue(section.startswith(heading + '\n\n'), 'case id %d' % case)
             body = section.split('\n\n', 1)[1]
