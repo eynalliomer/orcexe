@@ -663,15 +663,21 @@ SIGINT/SIGTERM return `128 + signal` after cleanup.
 ## `plan --run`, `--resume` and `orcexe status`
 
 ```sh
-orcexe plan --run PLAN_ID [--max-calls N] [--max-minutes M] [--resume] [--json] [--repo PATH]
+orcexe plan --run PLAN_ID [--parallel] [--max-calls N] [--max-minutes M] [--resume] [--json] [--repo PATH]
 orcexe status [--repo PATH] [--json]
 ```
 
 `plan --run` validates approval, the canonical hash, tampering and HEAD once
 under the existing repository dispatch lock. HEAD must still equal the approved
 plan head (`plan_stale` otherwise); landing part of the plan does not relax this
-rule. Tasks run sequentially in topological order, choosing plan order among
-ready tasks. It reuses `task` for the contract, attempts, L0 and L1 gates.
+rule. By default, tasks run sequentially in topological order, choosing plan
+order among ready tasks. It reuses `task` for the contract, attempts, L0 and L1 gates.
+With opt-in `--parallel`, at most two approved, ready tasks may pair only when
+they are independent fast/standard tasks (never risky), have `descendant`
+head policy, disjoint allowed files, and the 15-minute load average is below 5.
+Their executor phases run concurrently in child processes; gates, judging and
+acceptance remain sequential in plan order. The ledger records `plan.paired`.
+On cancellation, both paired tasks remain resumable.
 Only ledger state `accepted` satisfies a dependency. An `exhausted`, `rejected`
 or `gate_passed` task blocks all transitive dependents with `dependency_failed`;
 independent tasks continue. Deferred tasks and their
