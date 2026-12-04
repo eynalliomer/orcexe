@@ -678,6 +678,9 @@ head policy, disjoint allowed files, and the 15-minute load average is below 5.
 Their executor phases run concurrently in child processes; gates, judging and
 acceptance remain sequential in plan order. The ledger records `plan.paired`.
 On cancellation, both paired tasks remain resumable.
+Parallel runs need POSIX `fork` and process groups; elsewhere `--parallel`
+pairs nothing, runs sequentially and records `plan.parallel_unavailable` once.
+Cancelling stops each child's whole process group, executor CLIs included.
 Only ledger state `accepted` satisfies a dependency. An `exhausted`, `rejected`
 or `gate_passed` task blocks all transitive dependents with `dependency_failed`;
 independent tasks continue. Deferred tasks and their
