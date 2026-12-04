@@ -20,6 +20,7 @@ from orcexe.task_events import _OptionalShape
 
 
 ledger._SHAPES.setdefault('plan.paired', _OptionalShape(dict(paired_with='text'), plan_id='text'))
+ledger._SHAPES.setdefault('plan.parallel_unavailable', _OptionalShape(dict(reason='text'), plan_id='text'))
 
 
 FINAL = frozenset(('accepted', 'exhausted', 'rejected', 'gate_passed', 'blocked', 'diagnosing'))
@@ -490,6 +491,24 @@ def pair_candidates(plan, records, load):
     return result
 
 
+def _parallel_supported():
+    """Pair only where forked executors can own signalable process groups."""
+    return (os.name == 'posix'
+            and all(callable(getattr(os, name, None)) for name in ('fork', 'setpgid', 'killpg'))
+            and 'fork' in multiprocessing.get_all_start_methods())
+
+
+def _record_parallel_unavailable(log, seen, plan_id=None):
+    """Record the sequential fallback once per plan, including across resumes."""
+    if plan_id in seen:
+        return
+    data = dict(reason='fork_or_process_groups_unavailable')
+    if plan_id is not None:
+        data['plan_id'] = plan_id
+    log.append('plan.parallel_unavailable', 'plan', data)
+    seen.add(plan_id)
+
+
 def _pair_load(probe):
     """Resolve wait's loadavg hook without waiting or recording probe events."""
     loadavg = (probe or {}).get('loadavg', _LAZY_LOADAVG)
@@ -592,6 +611,7 @@ class _ExecutorGuard:
 
 def _execute_child(state, sibling, connection, attempt, transition_lock):
     """Run just the executor phase; all decisions and lifecycle cleanup stay in the parent."""
+    os.setpgid(0, 0)
     from orcexe import task
     ctx = SimpleNamespace(**state)
     ctx.log = _ExecutorLog(ledger.Ledger(ledger.default_path(ctx.main)), connection, ctx)
@@ -639,8 +659,7 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
         else:
             raise do._Cancelled()
 
-    process_context = multiprocessing.get_context(
-        'fork' if 'fork' in multiprocessing.get_all_start_methods() else 'spawn')
+    process_context = multiprocessing.get_context('fork')
     transition_lock = process_context.RLock()
     try:
         if os.name == 'posix' and threading.current_thread() is threading.main_thread():
@@ -677,7 +696,7 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
             return outcomes
         siblings = [runguard.Sibling(ctx.task_id, ctx.plan_id, ctx.directory,
                                      'refs/heads/' + ctx.wt.branch) for ctx in contexts]
-        # Drop callbacks and adapters (which contain locks) so spawn is supported too.
+        # Recreate callbacks and adapters in the executor child.
         omitted = {'finish', 'on_signal', 'start_call', 'main_snapshot', 'guard', 'log',
                    'adapter', 'executor_adapter', '_budget'}
         for index, ctx in enumerate(contexts):
@@ -694,6 +713,10 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
             children.append(process)
             try:
                 process.start()
+                try:
+                    os.setpgid(process.pid, process.pid)
+                except OSError:
+                    pass  # The child also establishes its group before executing.
             finally:
                 child.close()
         pending = set(range(2))
@@ -802,13 +825,20 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
         stopping = True
         # Stop both before touching their worktrees, leases, or task lifecycle.
         for process in children:
-            if process.pid is not None and process.is_alive():
-                process.terminate()
+            if process.pid is not None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    pass
         for process in children:
             if process.pid is not None:
                 process.join(timeout=5)
+                # Descendants can remain even when the executor already exited.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
                 if process.is_alive():
-                    process.kill()
                     process.join()
         for connection in pipes:
             connection.close()
@@ -865,6 +895,11 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
         if parallel:
             paired = {(identifier, frozenset((r['task'], r['data']['paired_with'])))
                       for r in log.records(event='plan.paired') if r['data'].get('plan_id') == identifier}
+            parallel_supported = _parallel_supported()
+            if not parallel_supported:
+                unavailable = {r['data'].get('plan_id')
+                               for r in log.records(event='plan.parallel_unavailable')}
+                _record_parallel_unavailable(log, unavailable, identifier)
         if os.name == 'posix' and threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handlers[sig] = signal.signal(sig, interrupted)
@@ -895,7 +930,7 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                 budget.reason = budget.refusal() or 'max_minutes'
                 break
             else:
-                if parallel:
+                if parallel and parallel_supported:
                     candidates = pair_candidates(plan, records, _pair_load(_load_probe))
                     if candidates and key == candidates[0]:
                         _record_pair(log, candidates, paired, identifier)

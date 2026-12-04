@@ -6,6 +6,8 @@ import multiprocessing
 import os
 from pathlib import Path
 import signal
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 from unittest import mock
@@ -39,13 +41,27 @@ class ParallelRunTests(TaskFixture):
         self.mode = 'normal'
         self.judged = []
         self.children = []
+        self.grandchildren = []
         self.parent_pid = os.getpid()
+        self.descendants = False
 
     def adapter(self):
         def run(request):
             task_id = request.task
             stamp = self.trace / (task_id + '.json')
-            stamp.write_text(json.dumps(dict(pid=os.getpid(), start=time.monotonic())))
+            if self.descendants:
+                ready = self.trace / (task_id + '.grandchild')
+                self.grandchildren.append(subprocess.Popen([sys.executable, '-B', '-c',
+                    'import os,signal,time\nfrom pathlib import Path\n'
+                    'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                    'Path(' + repr(str(ready)) + ').write_text(str(os.getpid()))\n'
+                    'time.sleep(60)\n']))
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                if not ready.exists():
+                    raise RuntimeError('grandchild did not start')
+            stamp.write_text(json.dumps(dict(pid=os.getpid(), pgid=os.getpgrp(), start=time.monotonic())))
             other = self.trace / (('T2' if task_id == 'T1' else 'T1') + '.json')
             if self.mode != 'sequential':
                 deadline = time.monotonic() + 10
@@ -146,6 +162,7 @@ class ParallelRunTests(TaskFixture):
         spans = [json.loads((self.trace / (key + '.json')).read_text()) for key in ('T1', 'T2')]
         self.assertEqual(len({span['pid'] for span in spans}), 2)
         self.assertNotIn(self.parent_pid, [span['pid'] for span in spans])
+        self.assertTrue(all(span['pid'] == span['pgid'] for span in spans))
         self.assertLess(max(s['start'] for s in spans), min(s['end'] for s in spans))
         accepted = [r for r in self.log().records(event='task.state') if r['data']['to'] == 'accepted']
         self.assertEqual([r['task'] for r in accepted], ['T1', 'T2'])
@@ -194,6 +211,78 @@ class ParallelRunTests(TaskFixture):
 
     def test_parent_sigterm_stops_both_and_releases_leases(self):
         self.assert_signal_cleanup('SIGTERM')
+
+    def assert_descendants_stopped(self):
+        pids = [int(path.read_text()) for path in self.trace.glob('*.grandchild')]
+        self.assertEqual(len(pids), 2)
+        deadline = time.monotonic() + 3
+        remaining = set(pids)
+        while remaining and time.monotonic() < deadline:
+            for pid in list(remaining):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    remaining.remove(pid)
+            if remaining:
+                time.sleep(.01)
+        self.assertEqual(remaining, set(), 'live executor grandchildren')
+        self.assertTrue(all(not child.is_alive() for child in self.children))
+
+    def assert_tree_cleanup(self, mode, expected_code):
+        self.mode, self.descendants = mode, True
+
+        def cleanup_descendants():
+            for path in self.trace.glob('*.grandchild'):
+                try:
+                    os.kill(int(path.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        self.addCleanup(cleanup_descendants)
+        release, close = lease.release, task._close_task
+        cleanup = []
+
+        def after_stop(action, name, *args, **kwargs):
+            self.assert_descendants_stopped()
+            cleanup.append(name)
+            return action(*args, **kwargs)
+
+        with mock.patch.object(lease, 'release', side_effect=lambda *a, **kw:
+                after_stop(release, 'release', *a, **kw)), \
+                mock.patch.object(task, '_close_task', side_effect=lambda *a, **kw:
+                after_stop(close, 'close', *a, **kw)):
+            result, code = self.run_pair()
+        self.assertEqual(code, expected_code, result)
+        self.assertEqual(result.get('reason'),
+                         {'die': 'internal_error', 'tamper-result': 'state_tampered'}.get(mode), result)
+        self.assertEqual(self.judged, [])
+        self.assertEqual(cleanup.count('release'), 2)
+        self.assertEqual(cleanup.count('close'), 2)
+        self.assert_descendants_stopped()
+        self.assertEqual([t['state'] for t in planrun.task_records(self.saved, self.log()).values()],
+                         ['interrupted', 'interrupted'])
+        self.assert_clean()
+        self.mode, self.descendants = 'sequential', False
+        result, code = self.run_pair(resume=True)
+        self.assertEqual((code, result['state']), (0, 'completed'), result)
+
+    def test_mid_execution_cancel_stops_children_and_grandchildren_before_cleanup(self):
+        self.assert_tree_cleanup('SIGTERM', 130)
+
+    def test_child_failure_stops_grandchildren_even_after_leader_exits(self):
+        self.assert_tree_cleanup('die', 70)
+
+    def test_state_tampered_stops_children_and_grandchildren_before_cleanup(self):
+        execute = task._execute_attempt
+
+        def tampered(ctx, attempt):
+            outcome = execute(ctx, attempt)
+            if ctx.task_id == 'T2' and self.mode == 'tamper-result':
+                return ctx.finish('rejected', 'state_tampered')
+            return outcome
+
+        with mock.patch.object(task, '_execute_attempt', side_effect=tampered):
+            self.assert_tree_cleanup('tamper-result', 2)
 
     def test_signal_cannot_split_parent_ledger_append(self):
         append = ledger.Ledger.append
@@ -289,3 +378,79 @@ class SequentialCompatibilityTests(unittest.TestCase):
     dispatch = pairing.PairingRunTests.dispatch
     test_default_and_false_match_pre_pairing_result_and_ledger_bytes = (
         pairing.PairingRunTests.test_default_and_false_match_pre_pairing_result_and_ledger_bytes)
+
+    def test_parallel_off_does_not_check_process_support(self):
+        with mock.patch.object(planrun, '_parallel_supported', side_effect=AssertionError('support probe')):
+            self.test_default_and_false_match_pre_pairing_result_and_ledger_bytes()
+
+
+class ParallelFallbackTests(unittest.TestCase):
+    setUp = pairing.PairingRunTests.setUp
+    dispatch = pairing.PairingRunTests.dispatch
+
+    def assert_fallback(self, unavailable):
+        def interrupted(identifier, key, main, **options):
+            self.assertEqual(key, 'T1')
+            self.log.append('task.state', key, dict(plan_id=identifier, reason='cancelled',
+                **{'from': 'pending', 'to': 'interrupted'}))
+            return dict(state='interrupted', reason='cancelled', exit_code=130)
+
+        with unavailable, \
+                mock.patch.object(planrun, 'pair_candidates') as decide, \
+                mock.patch.object(planrun, '_run_pair') as paired, \
+                mock.patch.object(planrun.multiprocessing, 'get_context') as context:
+            self.run_task.side_effect = interrupted
+            result, code = planrun.run_plan('p', parallel=True)
+            self.assertEqual((code, result['state']), (130, 'interrupted'))
+            self.run_task.side_effect = self.dispatch
+            result, code = planrun.run_plan('p', parallel=True, resume=True)
+            self.assertEqual((code, result['state'], self.calls), (0, 'completed', ['T1', 'T2']))
+            before = self.log.path.read_bytes()
+            self.assertEqual(planrun.run_plan('p', parallel=True, resume=True), (result, code))
+            self.assertEqual(self.log.path.read_bytes(), before)
+            decide.assert_not_called()
+            paired.assert_not_called()
+            context.assert_not_called()
+        self.probe.assert_not_called()
+        self.assertEqual(list(self.log.records(event='plan.paired')), [])
+        note, = self.log.records(event='plan.parallel_unavailable')
+        self.assertEqual((note['task'], note['data']), ('plan',
+            dict(plan_id='p', reason='fork_or_process_groups_unavailable')))
+        self.assertTrue(self.log.verify()['ok'])
+
+    def test_no_fork_runs_sequentially_and_records_note_once_across_resume(self):
+        self.assert_fallback(mock.patch.object(planrun.multiprocessing, 'get_all_start_methods',
+                                               return_value=['spawn']))
+
+    def test_no_process_groups_runs_sequentially_and_records_note_once_across_resume(self):
+        self.assert_fallback(mock.patch.object(planrun.os, 'killpg', None))
+
+
+class ParallelSupportTests(unittest.TestCase):
+    def test_support_requires_posix_fork_and_both_group_operations(self):
+        with mock.patch.object(planrun.os, 'name', 'posix'), \
+                mock.patch.object(planrun.multiprocessing, 'get_all_start_methods', return_value=['fork']):
+            self.assertTrue(planrun._parallel_supported())
+            for name in ('fork', 'setpgid', 'killpg'):
+                with self.subTest(missing=name), mock.patch.object(planrun.os, name, None):
+                    self.assertFalse(planrun._parallel_supported())
+            with mock.patch.object(planrun.os, 'name', 'nt'):
+                self.assertFalse(planrun._parallel_supported())
+
+    def test_fallback_note_remembers_only_successful_appends_and_is_scoped_by_plan(self):
+        log, seen = mock.Mock(), set()
+        log.append.side_effect = [OSError('write failed'), None, None, None]
+        with self.assertRaises(OSError):
+            planrun._record_parallel_unavailable(log, seen, 'p')
+        self.assertEqual(seen, set())
+        for identifier in ('p', 'p', 'q', None, None):
+            planrun._record_parallel_unavailable(log, seen, identifier)
+        self.assertEqual(log.append.call_count, 4)
+        self.assertEqual(log.append.call_args.args, ('plan.parallel_unavailable', 'plan',
+            dict(reason='fork_or_process_groups_unavailable')))
+
+    def test_fallback_note_registration_is_idempotent(self):
+        import runpy
+        shape = ledger._SHAPES['plan.parallel_unavailable']
+        runpy.run_path(planrun.__file__)
+        self.assertIs(ledger._SHAPES['plan.parallel_unavailable'], shape)
