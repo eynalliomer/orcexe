@@ -96,8 +96,9 @@ class ParallelRunTests(TaskFixture):
             return result
         return SimpleNamespace(run=run, manifest=SimpleNamespace(family='openai'))
 
-    def run_pair(self, **options):
+    def run_pair(self, *, timeout=None, evaluations=None, **options):
         real_judge, real_guard = task._judge_attempt, planrun._sibling_guard
+        new_context = task._new_task_context
 
         def judge(ctx, attempt):
             self.assertEqual(os.getpid(), self.parent_pid)
@@ -133,6 +134,9 @@ class ParallelRunTests(TaskFixture):
             return child
 
         with ExitStack() as stack:
+            if timeout is not None:
+                stack.enter_context(mock.patch.object(task, '_new_task_context',
+                    side_effect=lambda *a, **kw: new_context(*a, timeout=timeout, **kw)))
             stack.enter_context(mock.patch.dict(os.environ, self.env, clear=True))
             stack.enter_context(mock.patch.object(task, 'CodexAdapter', side_effect=self.adapter))
             stack.enter_context(mock.patch.object(task, 'ClaudeCodeAdapter', side_effect=self.adapter))
@@ -141,7 +145,8 @@ class ParallelRunTests(TaskFixture):
                 tool='claude-code', model='claude-opus-5-5', effort='high', l1_basis='cross_family')]))
             stack.enter_context(mock.patch.object(route, 'gather_access', return_value=[]))
             stack.enter_context(mock.patch.object(route, 'load_roles', return_value=None))
-            stack.enter_context(mock.patch.object(task_l1, 'evaluate', return_value=dict(reason=None, rubric=rubric())))
+            stack.enter_context(mock.patch.object(task_l1, 'evaluate',
+                return_value=dict(reason=None, rubric=rubric()), side_effect=evaluations))
             stack.enter_context(mock.patch.object(task, '_judge_attempt', side_effect=judge))
             stack.enter_context(mock.patch.object(planrun, '_sibling_guard', side_effect=guard))
             stack.enter_context(mock.patch.object(context, 'Process', side_effect=process))
@@ -181,6 +186,92 @@ class ParallelRunTests(TaskFixture):
                          [('accepted', 'accepted'), ('rejected', 'plan_stale')])
         accepted, = [r for r in self.log().records(event='task.state') if r['data']['to'] == 'accepted']
         self.assertEqual(planrun.chain_tip(self.main, self.saved), accepted['data']['commit'])
+        self.assert_clean()
+
+    def test_each_parent_retry_renews_expired_lease_and_cleanup_releases_current_ids(self):
+        now = 1000
+        execute, judge = task._execute_attempt, task._judge_attempt
+        observed = []
+        calls = mock.Mock()
+
+        def advance_after_judge(ctx, attempt):
+            nonlocal now
+            outcome = judge(ctx, attempt)
+            if outcome is None:
+                now += 62  # Longer than ceil(.25) + 60, without a wall-clock wait.
+            return outcome
+
+        def observe_retry(ctx, attempt):
+            if os.getpid() == self.parent_pid:
+                owned, = [r for r in lease.active(ctx.log, plan_id=ctx.plan_id)
+                          if r['task'] == ctx.task_id]
+                self.assertEqual(owned['data']['expires_s'], now + 61)
+                observed.append((ctx.task_id, attempt, owned['data']['lease_id']))
+            return execute(ctx, attempt)
+
+        with mock.patch.object(lease, 'time', SimpleNamespace(time=lambda: now)), \
+                mock.patch.object(lease, 'acquire', wraps=lease.acquire) as acquire, \
+                mock.patch.object(lease, 'release', wraps=lease.release) as release, \
+                mock.patch.object(task, '_judge_attempt', side_effect=advance_after_judge), \
+                mock.patch.object(task, '_execute_attempt', side_effect=observe_retry):
+            calls.attach_mock(acquire, 'acquire')
+            calls.attach_mock(release, 'release')
+            result, code = self.run_pair(timeout=.25,
+                evaluations=lambda *a, **kw: dict(reason=None, rubric=rubric(False)))
+
+        self.assertEqual(code, 1, result)
+        self.assertEqual([(t['state'], t['reason']) for t in result['tasks']],
+                         [('exhausted', 'exhausted')] * 2)
+        self.assertEqual([(key, attempt) for key, attempt, _ in observed],
+                         [('T1', 2), ('T1', 3), ('T2', 2), ('T2', 3)])
+        acquisitions = list(self.log().records(event='lease.acquired'))
+        self.assertEqual(len(acquisitions), 6)
+        self.assertEqual(len({r['data']['lease_id'] for r in acquisitions}), 6)
+        self.assertEqual([token for _, _, token in observed],
+                         [r['data']['lease_id'] for r in acquisitions[2:]])
+        self.assertEqual([call[0] for call in calls.mock_calls],
+                         ['acquire'] * 2 + ['release', 'acquire'] * 4 + ['release'] * 2)
+        for initial in acquire.call_args_list[:2]:
+            matching = [call for call in acquire.call_args_list if call.args[1] == initial.args[1]]
+            self.assertEqual(matching, [initial] * 3)
+            self.assertEqual(initial.kwargs['ttl_s'], 61)
+        self.assertEqual({call.args[1] for call in release.call_args_list[-2:]},
+                         {observed[1][2], observed[3][2]})
+        self.assert_clean()
+
+    def test_failed_parent_retry_lease_acquisition_rejects_without_executing(self):
+        acquire, execute = lease.acquire, task._execute_attempt
+        parent_attempts = []
+        calls = mock.Mock()
+        acquisitions = []
+
+        def refuse_renewal(log, key, globs, **options):
+            acquisitions.append(key)
+            if acquisitions.count(key) > 1:
+                return None
+            return acquire(log, key, globs, **options)
+
+        def observe_retry(ctx, attempt):
+            if os.getpid() == self.parent_pid:
+                parent_attempts.append((ctx.task_id, attempt))
+            return execute(ctx, attempt)
+
+        with mock.patch.object(lease, 'acquire', side_effect=refuse_renewal) as acquiring, \
+                mock.patch.object(lease, 'release', wraps=lease.release) as releasing, \
+                mock.patch.object(task, '_execute_attempt', side_effect=observe_retry):
+            calls.attach_mock(acquiring, 'acquire')
+            calls.attach_mock(releasing, 'release')
+            result, code = self.run_pair(timeout=.25, evaluations=[
+                dict(reason=None, rubric=rubric(False)), dict(reason=None, rubric=rubric())])
+
+        self.assertEqual(code, 1, result)
+        self.assertEqual([(t['state'], t['reason']) for t in result['tasks']],
+                         [('rejected', 'task_running'), ('accepted', 'accepted')])
+        self.assertEqual(parent_attempts, [])
+        self.assertEqual(acquisitions, ['T1', 'T2', 'T1'])
+        self.assertEqual([call[0] for call in calls.mock_calls[:4]],
+                         ['acquire', 'acquire', 'release', 'acquire'])
+        self.assertEqual(acquiring.call_args_list[2], acquiring.call_args_list[0])
         self.assert_clean()
 
     def test_child_failure_stops_both_and_tasks_can_resume(self):

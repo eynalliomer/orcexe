@@ -784,7 +784,7 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
         for ctx in contexts:
             if ctx.main_snapshot() != ctx.main_before:
                 raise ValueError('main_repository_changed')
-        for ctx in contexts:
+        for index, ctx in enumerate(contexts):
             # Executor snapshots were checked in the children before any acceptance.
             # Judging is now exclusive and needs the normal, strict guard again.
             ctx.main_snapshot = lambda ctx=ctx: task._main_snapshot(
@@ -802,6 +802,14 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
                     outcome = task._judge_attempt(ctx, attempt)
                     while outcome is None and attempt < ctx.contract['budget']['attempts']:
                         attempt += 1
+                        # Free the old writer slot before renewing for this round.
+                        lease.release(log, leases[index], plan_id=plan['plan_id'])
+                        held = lease.acquire(log, ctx.task_id, ctx.contract['files']['allow'],
+                            holder=ctx.dispatch_id, ttl_s=math.ceil(ctx.timeout) + 60,
+                            plan_id=plan['plan_id'])
+                        if held is None:
+                            raise ValueError('task_running')
+                        leases[index] = held
                         outcome = task._execute_attempt(ctx, attempt)
                         if outcome is None:
                             outcome = task._judge_attempt(ctx, attempt)
