@@ -170,6 +170,19 @@ def forbidden_paths(main, task):
     return sorted(set(forbidden))
 
 
+def do_not_touch_conflicts(main, task):
+    """Return sorted allow globs that touch a project do-not-touch area."""
+    allowed = task['files']['allow']
+    areas = [area for area in risk_areas.repository_areas(main)
+             if area.basis.startswith('cli:do_not_touch:')]
+    tracked = gitutil.ls_files(main)
+    scopes = allowed + [area.pattern for area in areas if area.pattern is not None]
+    directories = tuple(set(globs.directory_keys(scopes, main)) | set(globs.directory_keys(tracked)))
+    return sorted({pattern for pattern in allowed
+                   if any(risk_areas.scope_touches([pattern], area, tracked, directories)
+                          for area in areas)})
+
+
 def forbidden_touched(paths, forbidden):
     found = []
     for path in sorted(set(paths)):
