@@ -54,6 +54,10 @@ class DoctorTests(unittest.TestCase):
         patch = mock.patch.object(doctor, "_main_worktree", return_value=None)
         patch.start()
         self.addCleanup(patch.stop)
+        patch = mock.patch.object(doctor, "_gemini_check", return_value=
+                                  doctor._line("gemini.auth", "auth", "info", "GeminiAdapter state: missing"))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def log(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []

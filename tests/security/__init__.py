@@ -59,6 +59,11 @@ class PrivateHomes(unittest.TestCase):
         patch = mock.patch.dict(os.environ, env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
+        from orcexe import doctor
+        patch = mock.patch.object(doctor, "_gemini_check", return_value=
+                                  doctor._line("gemini.auth", "auth", "info", "GeminiAdapter state: missing"))
+        patch.start()
+        self.addCleanup(patch.stop)
 
 
 @contextmanager
@@ -160,6 +165,11 @@ class SecurityFixture(unittest.TestCase):
         environment = mock.patch.dict(os.environ, self.env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
+        from orcexe import doctor
+        patch = mock.patch.object(doctor, "_gemini_check", return_value=
+                                  doctor._line("gemini.auth", "auth", "info", "GeminiAdapter state: missing"))
+        patch.start()
+        self.addCleanup(patch.stop)
         old_cwd = Path.cwd()
         os.chdir(self.repo)
         self.addCleanup(os.chdir, old_cwd)

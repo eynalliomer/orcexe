@@ -15,6 +15,7 @@ import time
 from orcexe import fsio, gitutil, hosts, proc, redact, trust
 from orcexe.adapters import CodexAdapter, ClaudeCodeAdapter, CursorAdapter
 from orcexe.adapters.codex_appserver import AppServerError
+from orcexe.adapters.gemini import GeminiAdapter
 
 # Seconds at production scale. Tests pass budget_scale without changing CLI defaults.
 _BUDGET_S = dict(detect=10, auth=10, models=10, appserver=10, quota=10,
@@ -308,6 +309,31 @@ def _line(identifier, category, status, message, fix=None):
     return dict(id=identifier, category=category, status=status, message=message, fix=fix)
 
 
+def _gemini_check(*, budget_scale=1, deadline=None):
+    """Project only Gemini's auth state; it is not an executor candidate."""
+    state = "missing"
+    try:
+        budgets = _budgets(budget_scale)
+        budget = budgets["auth"]
+        if deadline is not None:
+            budget = min(budget, max(0, deadline - time.monotonic()))
+        if budget > 0:
+            # Match _adapter's exclusions before fetching values. Gemini also
+            # forbids reading its API key, even when constructing the snapshot.
+            env = {name: os.environ[name] for name in os.environ
+                   if name not in (*_ENV_WARN, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX")
+                   and name.upper() != "GEMINI_API_KEY"}
+            adapter = GeminiAdapter(env=env, auth_timeout_s=budget,
+                                    kill_grace_s=budgets["kill_grace"])
+            raw = adapter.auth_status()
+            if raw.get("state") in ("ready", "installed_no_auth", "missing"):
+                state = raw["state"]
+    except Exception:
+        # Never expose probe output, account fields or exception text.
+        pass
+    return _line("gemini.auth", "auth", "info", "GeminiAdapter state: " + state)
+
+
 def _tool_report(adapter, quick, previous, deadline=None):
     tool = adapter.manifest.tool
     checks = [_line(tool + ".manifest", "tool", "pass", tool + " manifest valid")]
@@ -483,7 +509,8 @@ def run_doctor(*, quick=False, tool=None, no_cache=False, repo=None, budget_scal
     previous = _read_cache(path)
     if previous and not no_cache:
         age = time.time() - datetime.strptime(previous["checked_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-        compatible = [v["tool"] for v in previous["tools"]] == list(selected)
+        compatible = ([v["tool"] for v in previous["tools"]] == list(selected) and
+                      sum(c["id"] == "gemini.auth" for c in previous["checks"]) == 1)
         was_quick = any(c["id"].endswith(".quota.skipped") for c in previous["checks"])
         file_age = time.time() - path.stat().st_mtime
         if 0 <= age < 60 and 0 <= file_age < 60 and compatible and (quick or not was_quick):
@@ -515,6 +542,7 @@ def run_doctor(*, quick=False, tool=None, no_cache=False, repo=None, budget_scal
                                 "; but your own " + target.lower() + " sessions will bill the API instead of your subscription",
                                 "unset " + name + " for subscription sessions"))
     checks.append(_trust_check(repo, budget_scale=budget_scale, deadline=deadline))
+    checks.append(_gemini_check(budget_scale=budget_scale, deadline=deadline))
     checks.extend(_line("host." + c["code"], "host", c["status"], c["message"], c["fix"]) for c in host["capabilities"])
     version = fsio.read_json(hosts.PLUGIN / ".claude-plugin" / "plugin.json")["version"]
     data = dict(schema="orcexe.env.v1", checked_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
