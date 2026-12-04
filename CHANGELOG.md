@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T107 — Fewer false secret alarms; refused contracts name the conflicting path.
+
+- A secret-like name assigned exactly one plain call (for example a lease or helper call) is no longer redacted; literal, dotted, quoted and nested values still are.
+- A risky task refused for do_not_touch_conflict reports the conflicting path in its result.
+
 ### T106 — Harden parallel plan runs.
 
 - A paired task keeps its file lease across later retry rounds.
