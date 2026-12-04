@@ -1,5 +1,11 @@
 ## Unreleased
 
+### T108 — Gemini family adapter (v0.5 slice 0.5a).
+
+- New GeminiAdapter finds `agy` or `gemini` on PATH and reports one of `missing`, `installed_no_auth`, `ready`; in key mode it checks only that the API-key variable name is set, never its value.
+- `orcexe doctor` lists the Gemini state as information only; routing never selects Gemini as an executor yet.
+- GeminiAdapter.run executes the CLI noninteractively with stream-json output, maps timeouts and failures like the other adapters, and redacts the final text.
+
 ### T107 — Fewer false secret alarms; refused contracts name the conflicting path.
 
 - A secret-like name assigned exactly one plain call (for example a lease or helper call) is no longer redacted; literal, dotted, quoted and nested values still are.
