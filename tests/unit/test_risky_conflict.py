@@ -2,13 +2,15 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from orcexe import ledger, risky
+from orcexe import ledger, risky, task
+from tests.unit.test_risky_lane import RiskyFixture
 
 
 class DoNotTouchConflictTests(unittest.TestCase):
@@ -133,3 +135,73 @@ class DoNotTouchConflictTests(unittest.TestCase):
         conflicts.assert_not_called()
         self.assertFalse(risky.proposal_path(self.main, plan['plan_id'], task['id']).exists())
         self.assertEqual(list(log.records()), [])
+
+
+class RiskyConflictOutputTests(RiskyFixture):
+    def forbid_source(self):
+        (self.main / '.orcexe/project-map.json').write_text(json.dumps(dict(
+            do_not_touch=[dict(path_glob='src/**')])), encoding='utf-8')
+
+    def assert_no_proposal(self):
+        self.assertFalse(risky.proposal_path(self.main, self.plan_id, 'T1').exists())
+        self.assertEqual(list(self.log().records(event='contract.proposed')), [])
+        self.assertEqual(self.requests, [])
+
+    def test_conflict_summary_preserves_detail_and_path_without_proposal(self):
+        self.forbid_source()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            result = task.run_task(self.plan_id, 'T1', self.main)
+        self.assertEqual((result['exit_code'], result['state'], result['reason']),
+                         (2, 'blocked', 'contract_unapproved'))
+        self.assertEqual(result['detail'], 'do_not_touch_conflict')
+        self.assertEqual(result['path'], 'src/*.py')
+        self.assert_no_proposal()
+
+    def test_conflict_json_includes_detail_and_path_without_proposal(self):
+        self.forbid_source()
+        code, result, error = self.dispatch()
+        self.assertEqual((code, result['state'], result['reason']),
+                         (2, 'blocked', 'contract_unapproved'))
+        self.assertEqual(result['detail'], 'do_not_touch_conflict')
+        self.assertEqual(result['path'], 'src/*.py')
+        self.assertEqual(error, 'not_seen: contract_unapproved\ndetail: do_not_touch_conflict\n')
+        self.assert_no_proposal()
+
+    def test_conflict_human_output_prints_detail_and_path_without_proposal(self):
+        self.forbid_source()
+        code, output, error = self.dispatch(json_output=False)
+        self.assertEqual(code, 2)
+        self.assertEqual(output, 'State: blocked\nnot_seen: contract_unapproved\n'
+                                'Conflicting path: src/*.py\n')
+        self.assertEqual(error, 'not_seen: contract_unapproved\ndetail: do_not_touch_conflict\n')
+        self.assert_no_proposal()
+
+    def test_other_refusals_do_not_gain_conflict_fields_or_output(self):
+        for detail in (None, 'constraints_invalid'):
+            error = ValueError('contract_unapproved')
+            error.path = 'private/file.py'
+            if detail is not None:
+                error.detail = detail
+            for json_output in (True, False):
+                with self.subTest(detail=detail, json_output=json_output), \
+                        mock.patch.object(risky, 'contract_gate', side_effect=error):
+                    code, result, stderr = self.dispatch(json_output=json_output)
+                    self.assertEqual(code, 2)
+                    if json_output:
+                        self.assertEqual((result['state'], result['reason']),
+                                         ('blocked', 'contract_unapproved'))
+                        self.assertNotIn('detail', result)
+                        self.assertNotIn('path', result)
+                    else:
+                        self.assertEqual(result, 'State: blocked\nnot_seen: contract_unapproved\n')
+                    self.assertEqual(stderr, 'not_seen: contract_unapproved\n'
+                                     + ('detail: ' + detail + '\n' if detail else ''))
+
+    def test_unapproved_proposal_keeps_existing_json_fields(self):
+        code, result, error = self.dispatch()
+        self.assertEqual((code, result['state'], result['reason']),
+                         (2, 'awaiting_approval', 'contract_unapproved'))
+        self.assertNotIn('detail', result)
+        self.assertNotIn('path', result)
+        self.assertTrue(risky.proposal_path(self.main, self.plan_id, 'T1').exists())
+        self.assertEqual(error, 'not_seen: contract_unapproved\n')

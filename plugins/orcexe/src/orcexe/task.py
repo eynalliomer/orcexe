@@ -1106,6 +1106,8 @@ def run_task(plan_id, task_id, repo=None, *, timeout=1800, _context=None, _resum
         reason = str(error) if str(error) in EXIT_REASONS else 'observation_unavailable'
         if isinstance(getattr(error, 'detail', None), str):
             ctx.summary['detail'] = error.detail
+            if error.detail == 'do_not_touch_conflict':
+                ctx.summary['path'] = error.path
         return ctx.finish('rejected' if ctx.contract_path is not None else 'blocked', reason)
     except Exception:
         ctx.summary['land'] = None
@@ -1120,7 +1122,9 @@ def task_command(args):
     result = run_task(args.plan, args.task, args.repo, timeout=args.timeout_min * 60,
                       constraints=getattr(args, 'constraint', None), load_max=getattr(args, 'load_max', None))
     code = result.pop('exit_code')
-    detail = result.pop('detail', None)
+    detail = result.get('detail')
+    if detail != 'do_not_touch_conflict':
+        result.pop('detail', None)
     clean = redact.redact_obj(result)
     if args.json:
         print(json.dumps(clean, ensure_ascii=False))
@@ -1130,6 +1134,8 @@ def task_command(args):
         print('State: ' + line(clean['state']))
         if clean['reason']:
             print('not_seen: ' + line(clean['reason']))
+        if detail == 'do_not_touch_conflict':
+            print('Conflicting path: ' + line(clean['path']))
         if clean['escalation']:
             print('Escalation: ' + json.dumps(clean['escalation'], ensure_ascii=False))
         if clean['l1']:
