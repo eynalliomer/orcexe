@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest import mock
@@ -44,11 +45,30 @@ class ParallelRunTests(TaskFixture):
         self.grandchildren = []
         self.parent_pid = os.getpid()
         self.descendants = False
+        self.detached = False
 
     def adapter(self):
+        active = {}
+        cancelled = threading.Event()
+
+        def cancel(run_id):
+            if run_id not in active:
+                return False
+            process, task_id = active.pop(run_id)
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=2)
+            (self.trace / (task_id + '.cancelled')).write_text(run_id)
+            cancelled.set()
+            return True
+
         def run(request):
             task_id = request.task
             stamp = self.trace / (task_id + '.json')
+            if self.detached:
+                process = subprocess.Popen([sys.executable, '-B', '-c',
+                    'import time; time.sleep(60)'], start_new_session=True)
+                active[request.run_id] = (process, task_id)
+                (self.trace / (task_id + '.session')).write_text(str(process.pid))
             if self.descendants:
                 ready = self.trace / (task_id + '.grandchild')
                 self.grandchildren.append(subprocess.Popen([sys.executable, '-B', '-c',
@@ -79,7 +99,8 @@ class ParallelRunTests(TaskFixture):
             if self.mode in ('SIGINT', 'SIGTERM'):
                 if task_id == 'T2':
                     os.kill(self.parent_pid, getattr(signal, self.mode))
-                time.sleep(20)
+                if cancelled.wait(20):
+                    return _minimal_result(request, 'openai', 'cancelled', [])
             time.sleep(.05)
             root = Path(request.workdir)
             name = 'one' if task_id == 'T1' else 'two'
@@ -94,7 +115,7 @@ class ParallelRunTests(TaskFixture):
             info['end'] = time.monotonic()
             stamp.write_text(json.dumps(info))
             return result
-        return SimpleNamespace(run=run, manifest=SimpleNamespace(family='openai'))
+        return SimpleNamespace(run=run, cancel=cancel, manifest=SimpleNamespace(family='openai'))
 
     def run_pair(self, *, timeout=None, evaluations=None, **options):
         real_judge, real_guard = task._judge_attempt, planrun._sibling_guard
@@ -303,6 +324,41 @@ class ParallelRunTests(TaskFixture):
     def test_parent_sigterm_stops_both_and_releases_leases(self):
         self.assert_signal_cleanup('SIGTERM')
 
+    def test_parent_sigterm_cancels_executors_in_separate_sessions_before_cleanup(self):
+        self.mode, self.detached = 'SIGTERM', True
+
+        def cleanup_sessions():
+            for path in self.trace.glob('*.session'):
+                try:
+                    os.killpg(int(path.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        self.addCleanup(cleanup_sessions)
+        release, close = lease.release, task._close_task
+        cleanup = []
+
+        def after_stop(action, name, *args, **kwargs):
+            sessions = list(self.trace.glob('*.session'))
+            self.assertEqual(len(sessions), 2)
+            for path in sessions:
+                self.assertTrue(path.with_suffix('.cancelled').exists())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(path.read_text()), 0)
+            cleanup.append(name)
+            return action(*args, **kwargs)
+
+        with mock.patch.object(lease, 'release', side_effect=lambda *a, **kw:
+                after_stop(release, 'release', *a, **kw)), \
+                mock.patch.object(task, '_close_task', side_effect=lambda *a, **kw:
+                after_stop(close, 'close', *a, **kw)):
+            result, code = self.run_pair()
+        self.assertEqual((code, result['state']), (130, 'interrupted'), result)
+        self.assertEqual(cleanup.count('release'), 2)
+        self.assertEqual(cleanup.count('close'), 2)
+        self.assertEqual(self.judged, [])
+        self.assert_clean()
+
     def assert_descendants_stopped(self):
         pids = [int(path.read_text()) for path in self.trace.glob('*.grandchild')]
         self.assertEqual(len(pids), 2)
@@ -462,6 +518,67 @@ class ParallelRunTests(TaskFixture):
         for record in self.log().records(event='contract.frozen'):
             contract = task.read_contract(self.main / record['data']['path'], record['data']['contract_sha256'])
             self.assertEqual(contract['head_policy'], 'exact')
+
+
+class ChildSignalTests(unittest.TestCase):
+    def run_child(self, trigger, *, run_id='executor', active_run_id=None, cancel=True):
+        state = dict(main=Path('/unused'), main_before=(), selection=dict(tool='codex'),
+                     received=None, deferred=True, run_id=run_id, active_run_id=active_run_id)
+        handlers = {}
+        adapter = SimpleNamespace(cancel=mock.Mock(return_value=cancel))
+        connection = mock.Mock()
+
+        def guard(ctx, sibling):
+            trigger(ctx, handlers)
+            ctx.guard = mock.Mock()
+
+        with mock.patch.object(planrun.os, 'setpgid'), \
+                mock.patch.object(planrun.signal, 'signal', side_effect=lambda sig, handler:
+                    handlers.update({sig: handler})), \
+                mock.patch.object(planrun.ledger, 'Ledger'), \
+                mock.patch.object(planrun, '_ExecutorLog'), \
+                mock.patch.object(planrun, '_sibling_guard', side_effect=guard), \
+                mock.patch.object(task, 'CodexAdapter', return_value=adapter), \
+                mock.patch.object(task, '_execute_attempt', return_value=None) as execute:
+            planrun._execute_child(state, mock.Mock(), connection, 1, mock.Mock())
+        self.assertEqual(set(handlers), {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        connection.close.assert_called_once_with()
+        return adapter, connection, execute
+
+    def test_child_signals_cancel_active_run_even_when_deferred(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for active_run_id in (None, 'active-executor'):
+                with self.subTest(signal=sig, active_run_id=active_run_id):
+                    def trigger(ctx, handlers):
+                        handlers[sig](sig, None)
+                        self.assertEqual(ctx.received, sig)
+                        handlers[sig](sig, None)  # Repeated signals do not cancel twice.
+
+                    adapter, connection, execute = self.run_child(
+                        trigger, active_run_id=active_run_id)
+                    adapter.cancel.assert_called_once_with(active_run_id or 'executor')
+                    execute.assert_called_once()
+                    self.assertEqual(connection.send.call_args.args[0][0], 'done')
+
+    def test_child_without_active_run_stops_before_executor_work(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                def trigger(ctx, handlers):
+                    handlers[sig](sig, None)
+
+                adapter, connection, execute = self.run_child(trigger, run_id=None)
+                adapter.cancel.assert_not_called()
+                execute.assert_not_called()
+                connection.send.assert_called_once_with(('error', 'cancelled'))
+
+    def test_child_stops_when_adapter_cannot_cancel(self):
+        def trigger(ctx, handlers):
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+        adapter, connection, execute = self.run_child(trigger, cancel=False)
+        adapter.cancel.assert_called_once_with('executor')
+        execute.assert_not_called()
+        connection.send.assert_called_once_with(('error', 'cancelled'))
 
 
 class SequentialCompatibilityTests(unittest.TestCase):

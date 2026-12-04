@@ -619,6 +619,14 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
         'codex': task.CodexAdapter, 'claude-code': task.ClaudeCodeAdapter,
         'cursor': task.CursorAdapter}[ctx.selection['tool']]()
 
+    def on_signal(signum, frame):
+        if ctx.received is not None:
+            return
+        ctx.received = signum
+        if ctx.adapter is not None and ctx.run_id is not None and ctx.adapter.cancel(ctx.active_run_id or ctx.run_id):
+            return
+        raise do._Cancelled()
+
     def start_call():
         connection.send(('call',))
         if connection.recv() is not None:
@@ -627,6 +635,9 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
     ctx.start_call = start_call
     ctx.finish = lambda final, reason=None, extra=None: (final, reason, extra)
     try:
+        # The inherited parent handler cannot reach this child's active adapter.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, on_signal)
         before = ctx.main_before
         _sibling_guard(ctx, sibling)
         if ctx.main_before != before:
