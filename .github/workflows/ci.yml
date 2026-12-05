@@ -59,3 +59,5 @@ jobs:
       - run: ${{ env.PY }} -c "import sys; v = '%d.%d' % sys.version_info[:2]; print(sys.version); assert v == '${{ matrix.python }}', v"
       - run: ${{ env.PY }} scripts/check_marketplace.py
       - run: ${{ env.PY }} tests/tools/run_tests.py
+      - run: python3 tests/tools/smoke.py
+        if: ${{ runner.os == 'Linux' }}

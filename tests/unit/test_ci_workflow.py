@@ -49,6 +49,7 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertEqual(actions, ['actions/checkout', 'actions/setup-python'])
 
     def test_matrix_and_commands(self):
+        self.assertEqual(set(self.workflows['ci.yml']['jobs']), {'test'})
         job = self.workflows['ci.yml']['jobs']['test']
         self.assertEqual(job['timeout-minutes'], 15)
         self.assertIs(job['strategy']['fail-fast'], False)
@@ -80,7 +81,11 @@ class CIWorkflowTests(unittest.TestCase):
             '${{ env.PY }} -c "import sys; v = \'%d.%d\' % sys.version_info[:2]; '
             'print(sys.version); assert v == \'${{ matrix.python }}\', v"',
             '${{ env.PY }} scripts/check_marketplace.py',
-            '${{ env.PY }} tests/tools/run_tests.py'])
+            '${{ env.PY }} tests/tools/run_tests.py',
+            'python3 tests/tools/smoke.py'])
+        self.assertEqual(job['steps'][-1], {
+            'run': 'python3 tests/tools/smoke.py',
+            'if': "${{ runner.os == 'Linux' }}"})
 
     def test_triggers(self):
         triggers = self.workflows['ci.yml']['on']
