@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T109 — `orcexe clean` (v0.5 slice 0.5b).
+
+- `orcexe clean [--repo PATH] [--json] [--apply]` lists orcexe-owned worktrees, old run directories and expired leases; it is a dry run unless `--apply` is given.
+- Only paths orcexe created are touched; user files are never removed. Each clean writes ledger events.
+
 ### T108 — Gemini family adapter (v0.5 slice 0.5a).
 
 - New GeminiAdapter finds `agy` or `gemini` on PATH and reports one of `missing`, `installed_no_auth`, `ready`; in key mode it checks only that the API-key variable name is set, never its value.
