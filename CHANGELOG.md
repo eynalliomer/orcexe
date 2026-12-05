@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T110 — Local smoke driver (v0.5 slice 0.5c).
+
+- `python3 tests/tools/smoke.py [--keep] [--json]` installs the plugin into a temporary HOME, runs `doctor`, runs one fast `do` task with the shipped fake tools and uninstalls; each step reports PASS, FAIL or NOT_SEEN.
+- CI runs the smoke driver only in the Linux job; macOS is checked locally (decision 034 V2).
+
 ### T109 — `orcexe clean` (v0.5 slice 0.5b).
 
 - `orcexe clean [--repo PATH] [--json] [--apply]` lists orcexe-owned worktrees, old run directories and expired leases; it is a dry run unless `--apply` is given.
