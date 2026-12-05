@@ -1,10 +1,16 @@
-"""Read-only cleanup candidates derived from managed ownership and task history."""
+"""Plan and explicitly apply cleanup of owned, inactive task artifacts."""
 
+import json
 from pathlib import Path
 import re
+import shutil
 import time
+from types import SimpleNamespace
 
-from . import ledger, lease, worktree
+from . import fsio, gitutil, ledger, lease, worktree
+
+
+ledger._SHAPES.setdefault('clean.removed', dict(kind='text', path='text'))
 
 
 _FINAL = frozenset(('accepted', 'exhausted', 'rejected', 'gate_passed',
@@ -99,6 +105,120 @@ def clean_plan(main, clock=None):
     for record in pending.values():
         data = record['data']
         if data['expires_s'] < int(now):
-            candidates.append(dict(kind='lease', id=data['lease_id'],
+            candidates.append(dict(kind='lease', id=data['lease_id'], plan_id=data.get('plan_id'),
                                    reason='Lease expired without a release or expiry record.'))
     return candidates
+
+
+def _key(item):
+    return (item['kind'], item.get('path'), item.get('id'), item.get('plan_id'))
+
+
+def _unlinked(path):
+    """Reject symlinks anywhere between a deletion/archive target and its root."""
+    return path.resolve() == path and not path.is_symlink()
+
+
+@ledger.in_session
+def clean_apply(main, candidates, clock=None):
+    """Apply only still-eligible listed candidates; return removed and skipped lists.
+
+    The caller serializes lifecycle operations with the command lock. Replanning
+    before each action protects tasks that have resumed since the initial plan.
+    Filesystem deletion and the ledger append are not a crash-atomic transaction.
+    """
+    main = Path(main).resolve()
+    fsio.require_main_orcexe(main)
+    log = ledger.Ledger(ledger.default_path(main))
+    if ledger.read_marker(main / '.orcexe')[0]:
+        raise ValueError('state_tampered')
+    if candidates:
+        log.verify_head()
+    removed, skipped, seen = [], [], set()
+    for item in candidates:
+        key = _key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        now = (clock or time.time)()
+        if key not in {_key(current) for current in clean_plan(main, clock=lambda: now)}:
+            skipped.append(item)
+            continue
+        if item['kind'] == 'lease':
+            # release normally expires *all* stale leases in a plan. Keep its
+            # locked state check and event generation, but admit only this ID.
+            stored = []
+
+            def selected(callback):
+                events = log.transact(lambda records: [
+                    event for event in callback(records)
+                    if event[0] == 'lease.expired'
+                    and event[2]['lease_id'] == item['id']
+                    and event[2].get('plan_id') == item.get('plan_id')])
+                stored.extend(events)
+                return events
+            lease.release(SimpleNamespace(transact=selected), item['id'],
+                          plan_id=item.get('plan_id'), clock=lambda: now)
+            if not stored:
+                skipped.append(item)
+                continue
+        else:
+            path = Path(item['path'])
+            if not _unlinked(path):
+                skipped.append(item)
+                continue
+            if item['kind'] == 'worktree':
+                owned = next((wt for wt in worktree.list_managed(main)
+                              if wt.path == str(path)), None)
+                archive_root = main / '.orcexe' / 'archive'
+                if owned is None or not _unlinked(archive_root / owned.spec.plan):
+                    skipped.append(item)
+                    continue
+                worktree.remove(main, owned, archive_root=archive_root)
+            else:
+                root = main / '.orcexe' / 'runs'
+                if path.parent != root or not path.is_dir():
+                    skipped.append(item)
+                    continue
+                shutil.rmtree(path)
+            log.append('clean.removed', 'clean', dict(kind=item['kind'], path=str(path)))
+        removed.append(item)
+    return dict(removed=removed, skipped=skipped)
+
+
+def clean_command(args):
+    """Preview by default; --apply serializes with other task lifecycle commands."""
+    from . import do, planrun
+
+    result = dict(plan=[], removed=[], skipped=[], apply=args.apply)
+    lock_path = info = None
+    try:
+        repo = gitutil.resolve_repo_path(args.repo) if args.repo is not None else Path.cwd().resolve()
+        main = Path(gitutil.main_worktree(repo))
+        fsio.require_main_orcexe(main)
+        if args.apply:
+            lock_path = main / '.orcexe' / 'do.lock'
+            info = do._acquire(lock_path, 'clean', lambda data: None)
+            if info is None:
+                raise ValueError('task_running')
+        result['plan'] = clean_plan(main)
+        if args.apply:
+            result.update(clean_apply(main, result['plan']))
+    except (OSError, ValueError, gitutil.GitError, worktree.WorktreeError, ledger.LedgerError) as error:
+        result['error'] = str(error)
+        print(json.dumps(result, ensure_ascii=False) if args.json else 'Clean failed: ' + str(error))
+        return 2
+    finally:
+        if info is not None:
+            planrun._release(lock_path, info)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print('Cleanup plan:' if result['plan'] else 'Nothing to clean.')
+        for item in result['plan']:
+            print('  {} {}: {}'.format(item['kind'], item.get('path', item.get('id')), item['reason']))
+        if args.apply:
+            print('Removed: {}; skipped: {}.'.format(len(result['removed']), len(result['skipped'])))
+        elif result['plan']:
+            print('Dry run; use --apply to clean these items.')
+    return 0

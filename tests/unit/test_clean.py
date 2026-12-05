@@ -1,12 +1,17 @@
-"""Cleanup planning uses real temporary repos and never mutates their state."""
+"""Cleanup previews and bounded application in real temporary repositories."""
 
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
+import io
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
-from orcexe import clean, ledger, lease, worktree
+from orcexe import clean, cli, ledger, lease, worktree
 
 
 class CleanPlanTests(GitFixture):
@@ -253,3 +258,229 @@ class CleanPlanTests(GitFixture):
         with mock.patch.object(clean.time, 'time', return_value=self.now):
             result = clean.clean_plan(str(self.main))
         self.assertEqual([item['path'] for item in result], [str(directory)])
+
+    def command(self, *options, repo=None):
+        output = io.StringIO()
+        with redirect_stdout(output), mock.patch.object(clean.time, 'time', return_value=self.now):
+            code = cli.main(['clean', '--repo', str(repo or self.main), *options])
+        return code, output.getvalue()
+
+    def test_cli_dry_run_text_and_json_leave_complete_snapshot_unchanged(self):
+        self.make()
+        self.state('done', 'accepted')
+        self.run_dir('done', 604801)
+        self.acquire('stale', ttl=1)
+        self.now += 2
+        before = self.snapshot()
+        code, output = self.command()
+        self.assertEqual(code, 0)
+        self.assertIn('Dry run', output)
+        for kind in ('worktree', 'run_dir', 'lease'):
+            self.assertIn(kind, output)
+        self.assertEqual(self.snapshot(), before)
+        code, output = self.command('--json')
+        self.assertEqual(code, 0)
+        result = json.loads(output)
+        self.assertEqual(result['plan'], self.plan())
+        self.assertFalse(result['apply'])
+        self.assertEqual(result['removed'], [])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cli_empty_preview_does_not_create_state_and_supports_cwd(self):
+        before = self.snapshot()
+        with mock.patch.object(clean.Path, 'cwd', return_value=self.main):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(cli.main(['clean', '--json']), 0)
+        self.assertEqual(json.loads(output.getvalue())['plan'], [])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cli_apply_archives_owned_worktree_deletes_only_plan_and_logs_once(self):
+        wt = self.make()
+        (Path(wt.path) / 'untracked.txt').write_text('recover this')
+        self.state('done', 'accepted', 'p')
+        old = self.run_dir('done', 604801)
+        recent = self.run_dir('recent', 1)
+        self.state('recent', 'accepted')
+        unknown = self.run_dir('unknown', 604801)
+        user = self.main / 'user.txt'
+        user.write_text('keep me')
+        main_index = (self.main / '.git' / 'index').read_bytes()
+        main_head = self.git_run(self.main, 'rev-parse', 'HEAD')
+        identifier = self.acquire('stale', 'p', ttl=1)
+        self.now += 2
+        expected = self.plan()
+        with mock.patch.object(worktree, 'remove', wraps=worktree.remove) as remove, \
+                mock.patch.object(clean, 'shutil', wraps=clean.shutil) as deletion, \
+                mock.patch.object(lease, 'release', wraps=lease.release) as release:
+            # Resolve a linked --repo to main before removing that linked tree.
+            code, output = self.command('--apply', '--json', repo=wt.path)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)['plan'], expected)
+        self.assertEqual(json.loads(output)['removed'], expected)
+        remove.assert_called_once_with(self.main, wt, archive_root=self.main / '.orcexe' / 'archive')
+        deletion.rmtree.assert_called_once_with(old)
+        self.assertEqual(release.call_count, 1)
+        self.assertEqual(release.call_args.args[1], identifier)
+        self.assertFalse(Path(wt.path).exists())
+        self.assertFalse(old.exists())
+        self.assertEqual(user.read_text(), 'keep me')
+        self.assertEqual((self.main / 'tracked.txt').read_text(), 'before\n')
+        self.assertTrue(recent.is_dir())
+        self.assertTrue(unknown.is_dir())
+        self.assertEqual((self.main / '.git' / 'index').read_bytes(), main_index)
+        self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD'), main_head)
+        archives = list((self.main / '.orcexe' / 'archive').glob('p/*'))
+        self.assertEqual(len(archives), 1)
+        self.assertIn('recover this', (archives[0] / 'worktree.patch').read_text())
+        actions = list(self.log.records(event='clean.removed'))
+        self.assertEqual([(r['data']['kind'], r['data']['path']) for r in actions],
+                         [('worktree', wt.path), ('run_dir', str(old))])
+        self.assertEqual([r['data']['lease_id'] for r in self.log.records(event='lease.expired')],
+                         [identifier])
+        before = ledger.default_path(self.main).read_bytes()
+        code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)['removed'], [])
+        self.assertEqual(ledger.default_path(self.main).read_bytes(), before)
+        self.assertFalse((self.main / '.orcexe' / 'do.lock').exists())
+
+    def test_apply_subset_and_duplicate_candidates_never_expand_deletions(self):
+        listed = self.run_dir('listed', 604801)
+        unlisted = self.run_dir('unlisted', 604801)
+        for task in ('listed', 'unlisted'):
+            self.state(task, 'accepted')
+        candidate = next(i for i in self.plan() if i['path'] == str(listed))
+        result = clean.clean_apply(self.main, [candidate, candidate], clock=lambda: self.now)
+        self.assertEqual(result['removed'], [candidate])
+        self.assertFalse(listed.exists())
+        self.assertTrue(unlisted.exists())
+        self.assertEqual(len(list(self.log.records(event='clean.removed'))), 1)
+
+    def test_only_listed_expired_lease_is_closed_even_with_same_ids_across_plans(self):
+        identifier = self.acquire('stale', 'p', ttl=1)
+        same_id = self.acquire('stale', 'q', ttl=1)
+        later = self.acquire('later', 'p', ttl=2)
+        self.acquire('live', None, ttl=100)
+        self.assertEqual(identifier, same_id)
+        self.now += 2
+        candidates = [i for i in self.plan() if i.get('plan_id') == 'p']
+        self.now += 1  # Another lease expires after planning, but is unlisted.
+        result = clean.clean_apply(self.main, candidates * 2, clock=lambda: self.now)
+        self.assertEqual(result['removed'], candidates)
+        expired = list(self.log.records(event='lease.expired'))
+        self.assertEqual([(r['data']['lease_id'], r['data'].get('plan_id')) for r in expired],
+                         [(identifier, 'p')])
+        self.assertEqual({(i['id'], i['plan_id']) for i in self.plan()},
+                         {(same_id, 'q'), (later, 'p')})
+        self.assertEqual(len(lease.active(self.log, clock=lambda: self.now)), 1)
+        self.assertEqual(list(self.log.records(event='clean.removed')), [])
+
+    def test_apply_rechecks_resumed_tasks_and_released_leases(self):
+        wt = self.make()
+        self.state('done', 'accepted')
+        directory = self.run_dir('done', 604801)
+        identifier = self.acquire('stale', ttl=1)
+        self.now += 2
+        candidates = self.plan()
+        self.state('done', 'running')
+        lease.release(self.log, identifier, clock=lambda: self.now)
+        before = self.snapshot()
+        result = clean.clean_apply(self.main, candidates, clock=lambda: self.now)
+        self.assertEqual(result['removed'], [])
+        self.assertEqual(result['skipped'], candidates)
+        self.assertTrue(Path(wt.path).is_dir())
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_apply_rechecks_each_item_and_stops_on_removal_failure(self):
+        wt = self.make()
+        self.state('done', 'accepted')
+        directory = self.run_dir('done', 604801)
+        candidates = self.plan()
+        def fail(*args, **kwargs):
+            raise worktree.WorktreeError('archive failed')
+        with mock.patch.object(worktree, 'remove', side_effect=fail):
+            code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 2)
+        self.assertIn('archive failed', json.loads(output)['error'])
+        self.assertTrue(Path(wt.path).is_dir())
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(list(self.log.records(event='clean.removed')), [])
+        self.assertFalse((self.main / '.orcexe' / 'do.lock').exists())
+        real_remove = worktree.remove
+        def resume_after_remove(*args, **kwargs):
+            result = real_remove(*args, **kwargs)
+            self.state('done', 'running')
+            return result
+        with mock.patch.object(worktree, 'remove', side_effect=resume_after_remove):
+            result = clean.clean_apply(self.main, candidates, clock=lambda: self.now)
+        self.assertEqual([i['kind'] for i in result['removed']], ['worktree'])
+        self.assertEqual([i['kind'] for i in result['skipped']], ['run_dir'])
+        self.assertTrue(directory.is_dir())
+
+    def test_apply_rejects_symlinked_runs_and_forged_paths(self):
+        directory = self.run_dir('done', 604801)
+        self.state('done', 'accepted')
+        candidates = self.plan()
+        moved = self.main / 'user-directory'
+        directory.rename(moved)
+        directory.symlink_to(moved, target_is_directory=True)
+        candidates += [dict(kind='run_dir', path=str(self.main), reason='forged'),
+                       dict(kind='worktree', path=str(self.main), reason='forged')]
+        result = clean.clean_apply(self.main, candidates, clock=lambda: self.now)
+        self.assertEqual(result['removed'], [])
+        self.assertEqual(result['skipped'], candidates)
+        self.assertEqual((moved / 'report.txt').read_text(), 'preserve this report\n')
+
+    def test_apply_refuses_linked_archive_and_invalid_or_locked_repos(self):
+        wt = self.make()
+        self.state('done', 'accepted')
+        archive = self.main / '.orcexe' / 'archive'
+        outside = self.directory / 'outside'
+        outside.mkdir()
+        archive.symlink_to(outside, target_is_directory=True)
+        code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(json.loads(output)['skipped']), 1)
+        self.assertTrue(Path(wt.path).exists())
+        self.assertEqual(list(outside.iterdir()), [])
+        lock = self.main / '.orcexe' / 'do.lock'
+        from orcexe import do, planrun
+        info = do._acquire(lock, 'test', lambda data: None)
+        try:
+            code, output = self.command('--apply', '--json')
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output)['error'], 'task_running')
+            self.assertTrue(lock.exists())
+        finally:
+            planrun._release(lock, info)
+        code, output = self.command('--json', repo=self.directory)
+        self.assertEqual(code, 2)
+        self.assertIn('error', json.loads(output))
+
+    def test_cli_apply_checks_ledger_head_before_deleting(self):
+        directory = self.run_dir('done', 604801)
+        self.state('done', 'accepted')
+        # A valid chain with its anchoring ref removed must never authorize deletion.
+        self.git_run(self.main, 'update-ref', '-d', ledger.HEAD_REF)
+        before = ledger.default_path(self.main).read_bytes()
+        code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output)['error'], 'ledger_head_mismatch')
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(ledger.default_path(self.main).read_bytes(), before)
+        self.assertFalse((self.main / '.orcexe' / 'do.lock').exists())
+
+    def test_fresh_cli_process_reads_cleanup_events_for_other_commands(self):
+        directory = self.run_dir('done', 604801)
+        self.state('done', 'accepted')
+        code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 0, output)
+        self.assertFalse(directory.exists())
+        environment = dict(self.env, PYTHONPATH=str(Path(clean.__file__).resolve().parents[1]))
+        result = subprocess.run([sys.executable, '-m', 'orcexe', 'ledger', 'verify',
+                                 '--repo', str(self.main), '--json'],
+                                env=environment, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(json.loads(result.stdout)['ok'])

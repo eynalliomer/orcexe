@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 import sys
 
-# Register additive plan events before any command (including do/history) reads
-# the ledger; those commands may run in a fresh process after a paired plan.
-from orcexe import exitcodes, fsio, planrun
+# Register additive cleanup and plan events before any command reads the ledger;
+# those commands may run in a fresh process after cleanup or a paired plan.
+from orcexe import clean, exitcodes, fsio, planrun
 
 
 def _timeout(value):
@@ -212,6 +212,10 @@ def main(argv=None):
     """Run the CLI and return its exit status."""
     parser = argparse.ArgumentParser(prog="orcexe", description="Orchestrate AI coding tools.")
     subcommands = parser.add_subparsers(dest="command")
+    clean_parser = subcommands.add_parser("clean", help="Preview cleanup of inactive task artifacts")
+    clean_parser.add_argument("--repo", default=None)
+    clean_parser.add_argument("--json", action="store_true")
+    clean_parser.add_argument("--apply", action="store_true", help="Apply the listed cleanup plan")
     version_parser = subcommands.add_parser("version", help="Show the orcexe version")
     version_parser.add_argument("--json", action="store_true", help="Print version as JSON")
     map_parser = subcommands.add_parser("map", help="Build an evidence-checked project model")
@@ -327,6 +331,9 @@ def main(argv=None):
     if args.command is None:
         parser.print_help()
         return exitcodes.USAGE
+
+    if args.command == "clean":
+        return clean.clean_command(args)
 
     if args.command == "do":
         from orcexe.do import run_do
