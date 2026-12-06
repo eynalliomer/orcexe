@@ -107,6 +107,22 @@ def _trust_command(args):
         return 2
 
 
+def _host_command(args):
+    from orcexe import hostinstall
+
+    base = Path.home() if args.scope == "user" else (args.repo if args.repo is not None else Path.cwd())
+    operation = hostinstall.install if args.host_command == "install" else hostinstall.uninstall
+    result = operation(base, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        message = "{}: {} ({})".format(result["action"], result["reason"], result["path"])
+        if result.get("detail"):
+            message += ": " + result["detail"]
+        print(" ".join(message.splitlines()))
+    return result["exit_code"]
+
+
 def _ledger_command(args):
     """verify: exit 0, or 2 (ledger_corrupt / ledger_head_mismatch / state_tampered).
     repair: quarantine the untrusted tail and re-anchor; exit 2 when it refuses."""
@@ -317,6 +333,14 @@ def main(argv=None):
             mode.add_argument("--dry-run", action="store_true", help="Preview only (default)")
             mode.add_argument("--apply", action="store_true")
             command.add_argument("--yes", action="store_true", help="Confirm without a TTY")
+    host_parser = subcommands.add_parser("host", help="Install or uninstall the host skill")
+    host_commands = host_parser.add_subparsers(dest="host_command", required=True)
+    for name in ("install", "uninstall"):
+        command = host_commands.add_parser(name)
+        command.add_argument("--scope", choices=("user", "project"), default="user")
+        command.add_argument("--repo", default=None, help="Repository for project scope (default: current directory)")
+        command.add_argument("--dry-run", action="store_true", help="Preview without writing")
+        command.add_argument("--json", action="store_true")
     ledger_parser = subcommands.add_parser("ledger", help="Verify or repair the project ledger")
     ledger_commands = ledger_parser.add_subparsers(dest="ledger_command", required=True)
     for name in ("verify", "repair"):
@@ -345,6 +369,9 @@ def main(argv=None):
 
     if args.command == "trust":
         return _trust_command(args)
+
+    if args.command == "host":
+        return _host_command(args)
 
     if args.command == "ledger":
         return _ledger_command(args)
