@@ -93,7 +93,7 @@ MARKER = '.orcexe/' + ledger.MARKER
 def check_marker(main):
     """An earlier terminal tamper is reported before any ledger verdict."""
     if os.path.lexists(Path(main) / MARKER):
-        raise isolation.StateTampered()
+        raise isolation.StateTampered('marker: ' + MARKER)
 
 
 class Guard:
@@ -113,24 +113,50 @@ class Guard:
         self.main_snapshot = main_snapshot
         self.sibling = sibling
         self.tampered = False
+        self.tamper_detail = None
+        self._observation_detail = 'observation: .orcexe'
         self.main_changed = False
 
     def observe(self, with_main=False):
+        self._observation_detail = 'head: ' + ledger.HEAD_REF
         anchor = self.log._anchor()
         head = anchor.read(strict=False) if anchor is not None else None
+        self._observation_detail = 'main: .'
         main = self.main_snapshot() if with_main and self.main_snapshot is not None else None
         # The CLI acquires/releases these outside guarded calls. A model must
         # neither rewrite an active lock nor create/remove a reclaim sentinel.
-        controls = tuple(_ledger_state(self.main / '.orcexe' / name)
-                         for name in ('do.lock', 'do.reclaim'))
-        return _ledger_state(self.log.path), head, fingerprint(self.run_root), main, controls
+        controls = []
+        for name in ('do.lock', 'do.reclaim'):
+            self._observation_detail = 'controls: .orcexe/' + name
+            controls.append(_ledger_state(self.main / '.orcexe' / name))
+        self._observation_detail = 'ledger: .orcexe/ledger.jsonl'
+        state = _ledger_state(self.log.path)
+        self._observation_detail = 'runs: .'
+        runs = fingerprint(self.run_root)
+        return state, head, runs, main, tuple(controls)
+
+    def _observation_failure(self, error):
+        if self._observation_detail == 'runs: .' and isinstance(error, OSError) and error.filename:
+            try:
+                return 'runs: ' + Path(error.filename).relative_to(self.run_root).as_posix()
+            except ValueError:
+                pass
+        return self._observation_detail
 
     def _allowed(self, before, after, own):
         """Allow own adapter artifacts and, when named, one sibling's run tree."""
+        self._run_detail = None
+
+        def denied(key):
+            self._run_detail = 'runs: ' + key
+            return False
+
         try:
             prefix = Path(own).resolve().relative_to(self.run_root.resolve()).as_posix()
         except ValueError:
-            return before == after
+            key = next((key for key in sorted(set(before) | set(after))
+                        if before.get(key) != after.get(key)), None)
+            return True if key is None else denied(key)
         prefix = '' if prefix == '.' else prefix + '/'
         ancestors = {''}
         parts = prefix.rstrip('/').split('/') if prefix else []
@@ -146,10 +172,10 @@ class Guard:
                 sibling_prefix = sibling.as_posix() + '/'
                 sibling_ancestors = {p.as_posix() for p in (sibling, *sibling.parents)
                                      if p != Path('.')}
-                for key in sibling_ancestors:
+                for key in sorted(sibling_ancestors):
                     if any(key in tree and tree[key][0] != 'dir' for tree in (before, after)):
-                        return False
-        for key in set(before) | set(after):
+                        return denied(key)
+        for key in sorted(set(before) | set(after)):
             if before.get(key) == after.get(key):
                 continue
             if sibling_prefix is not None and key.startswith(sibling_prefix):
@@ -157,14 +183,14 @@ class Guard:
             if key in sibling_ancestors and key not in before and after[key][0] == 'dir':
                 continue
             if key in before and key not in after:
-                return False  # The CLI's evidence never disappears during a call.
+                return denied(key)  # The CLI's evidence never disappears during a call.
             if key in ancestors and after[key][0] == 'dir':
                 continue  # The adapter may create its own (fresh) output directory.
             relative = key[len(prefix):] if key.startswith(prefix) else None
             if relative not in ADAPTER_OUTPUTS:
-                return False
+                return denied(key)
             if after[key][0] != ('dir' if relative == 'brief' else 'file'):
-                return False
+                return denied(key)
         return True
 
     def _sibling_appends(self, before, after):
@@ -206,38 +232,47 @@ class Guard:
         """Return ``call()``; raise StateTampered (and stay flagged) on any foreign change."""
         try:
             before = self.observe(with_main)
-        except Exception:
-            self.flag()
-            raise isolation.StateTampered() from None
+        except Exception as error:
+            self.flag(self._observation_failure(error))
+            raise isolation.StateTampered(self.tamper_detail) from None
         try:
             return call()
         finally:
+            detail = None
             try:
                 after = self.observe(with_main)
-                if self.sibling is None:
-                    clean = (before[0] == after[0] and before[1] == after[1] and before[4] == after[4]
-                             and self._allowed(before[2], after[2], own))
-                else:
-                    clean = (self._sibling_appends(before, after) and before[4] == after[4]
-                             and self._allowed(before[2], after[2], own))
+                # Report the first failed check without including observed values.
+                detail = 'ledger: .orcexe/ledger.jsonl' if before[0] != after[0] else 'head: ' + ledger.HEAD_REF
+                ledger_clean = ((before[0] == after[0] and before[1] == after[1])
+                                if self.sibling is None else self._sibling_appends(before, after))
+                clean = ledger_clean
+                if clean:
+                    detail = next(('controls: .orcexe/' + name for index, name in enumerate(('do.lock', 'do.reclaim'))
+                                   if before[4][index] != after[4][index]), None)
+                    clean = detail is None
+                if clean:
+                    clean = self._allowed(before[2], after[2], own)
+                    detail = self._run_detail
                 same_main = before[3] == after[3]
-            except Exception:
+            except Exception as error:
+                detail = detail or self._observation_failure(error)
                 clean = same_main = False
             if not clean:
-                self.flag()
-                raise isolation.StateTampered()
+                self.flag(detail)
+                raise isolation.StateTampered(self.tamper_detail)
             if not same_main:
                 self.main_changed = True
                 raise ValueError('main_repository_changed')
 
-    def flag(self):
+    def flag(self, detail=None):
         self.tampered = True
+        self.tamper_detail = self.tamper_detail or isolation._short_detail(detail) or 'observation: .orcexe'
         # The marker carries the last ledger state this command trusted, for repair.
         ledger.write_marker(self.main / '.orcexe', ledger.trusted(self.log.path))
 
     def check(self):
         if self.tampered:
-            raise isolation.StateTampered()
+            raise isolation.StateTampered(self.tamper_detail)
         if self.main_changed:
             raise ValueError('main_repository_changed')
 

@@ -21,6 +21,7 @@ from orcexe.task_events import _OptionalShape
 
 ledger._SHAPES.setdefault('plan.paired', _OptionalShape(dict(paired_with='text'), plan_id='text'))
 ledger._SHAPES.setdefault('plan.parallel_unavailable', _OptionalShape(dict(reason='text'), plan_id='text'))
+ledger._SHAPES.setdefault('plan.tampered', _OptionalShape(dict(detail='text'), plan_id='text'))
 
 
 FINAL = frozenset(('accepted', 'exhausted', 'rejected', 'gate_passed', 'blocked', 'diagnosing'))
@@ -668,7 +669,12 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
                   'budget' if isinstance(error, BudgetStop) else
                   'cancelled' if isinstance(error, (KeyboardInterrupt, do._Cancelled)) else
                   str(error) if isinstance(error, ValueError) else 'internal_error')
-        connection.send(('error', reason))
+        if reason == 'state_tampered':
+            detail = (error.tamper_detail if isinstance(error, isolation.StateTampered) else
+                      'ledger: .orcexe/ledger.jsonl' if isinstance(error, ledger.LedgerError) else None)
+            connection.send(('error', reason, detail))
+        else:
+            connection.send(('error', reason))
     finally:
         connection.close()
 
@@ -789,7 +795,7 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
                     connection.send((records, ledger.trusted(log.path)))
                 elif message[0] == 'error':
                     if message[1] == 'state_tampered':
-                        raise isolation.StateTampered()
+                        raise isolation.StateTampered(message[2])
                     if message[1] == 'budget':
                         raise BudgetStop('budget')
                     raise RuntimeError('executor_child_failed')
@@ -905,6 +911,7 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
     # T61: without --max-calls/--max-minutes nothing is counted and the result is unchanged.
     budget = Budget(max_calls, max_minutes, _clock) if max_calls is not None or max_minutes is not None else None
     main = plan = log = lock_path = lock_info = None
+    tamper_detail = None
     handlers = {}
 
     def interrupted(signum, frame):
@@ -974,6 +981,9 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                             try:
                                 outcomes = _run_pair(main, plan, log, candidates, resume=resume, budget=budget,
                                                      load_max=load_max, load_probe=_load_probe)
+                            except isolation.StateTampered as error:
+                                tamper_detail = error.tamper_detail
+                                raise
                             except BudgetStop:
                                 break
                             if outcomes is not None:
@@ -1027,7 +1037,14 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
     except (ValueError, ledger.LedgerError) as error:
         reason = str(error) if isinstance(error, ValueError) else ledger.reason(error)
         result['reason'] = reason
-        if isinstance(getattr(error, 'detail', None), str):
+        if isinstance(error, isolation.StateTampered) and tamper_detail is not None:
+            result['tamper_detail'] = tamper_detail
+            if log is not None:
+                try:
+                    log.append('plan.tampered', 'plan', dict(plan_id=identifier, detail=tamper_detail))
+                except (OSError, ValueError, ledger.LedgerError):
+                    pass  # A damaged ledger must not hide the original tamper detail.
+        elif isinstance(getattr(error, 'detail', None), str):
             result['detail'] = error.detail
         return result, 2
     except Exception:

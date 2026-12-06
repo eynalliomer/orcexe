@@ -18,6 +18,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -28,7 +29,7 @@ from tests.unit.test_task_l1 import rubric
 from tests.unit._timing import roomy
 from tests.unit import test_planrun_pairing as pairing
 import unittest
-from orcexe import isolation, lease, ledger, planrun, route, runguard, task, task_l1
+from orcexe import isolation, lease, ledger, planning, planrun, route, runguard, task, task_l1
 from orcexe.run import _minimal_result
 
 
@@ -195,6 +196,8 @@ class ParallelRunTests(TaskFixture):
     def test_executor_overlap_and_parent_acceptance_in_plan_order(self):
         result, code = self.run_pair()
         self.assertEqual((code, result['state']), (0, 'completed'), result)
+        self.assertNotIn('tamper_detail', result)
+        self.assertEqual(list(self.log().records(event='plan.tampered')), [])
         self.assertEqual(self.judged, ['T1', 'T2'])
         spans = [json.loads((self.trace / (key + '.json')).read_text()) for key in ('T1', 'T2')]
         self.assertEqual(len({span['pid'] for span in spans}), 2)
@@ -543,9 +546,22 @@ class ParallelRunTests(TaskFixture):
         self.mode = 'foreign-run-file'
         result, code = self.run_pair()
         self.assertEqual((code, result['reason']), (2, 'state_tampered'), result)
+        self.assertEqual(result.get('tamper_detail'), 'runs: foreign.txt', result)
+        event, = self.log().records(event='plan.tampered')
+        self.assertEqual((event['task'], event['data']), ('plan',
+            dict(plan_id=self.saved['plan_id'], detail='runs: foreign.txt')))
+        self.assertNotIn(str(self.main), json.dumps(result))
+        self.assertNotIn('unexpected executor write', json.dumps(result))
         self.assertTrue((self.main / runguard.MARKER).exists())
         self.assertEqual(self.judged, [])
         self.assert_clean()
+
+    def test_unexpected_tamper_failure_message_includes_detail(self):
+        result = dict(state='partial', reason='state_tampered', tamper_detail='runs: foreign.txt')
+        with mock.patch.object(self, 'run_pair', return_value=(result, 2)):
+            with self.assertRaises(self.failureException) as caught:
+                self.test_executor_overlap_and_parent_acceptance_in_plan_order()
+        self.assertIn(result['tamper_detail'], str(caught.exception))
 
     def test_tamper_result_survives_lease_cleanup_error(self):
         execute = task._execute_attempt
@@ -618,7 +634,7 @@ class ExecutorObservationTests(unittest.TestCase):
 
 
 class ChildSignalTests(unittest.TestCase):
-    def run_child(self, trigger, *, run_id='executor', active_run_id=None, cancel=True):
+    def run_child(self, trigger, *, run_id='executor', active_run_id=None, cancel=True, error=None):
         state = dict(main=Path('/unused'), main_before=(), selection=dict(tool='codex'),
                      received=None, deferred=True, run_id=run_id, active_run_id=active_run_id)
         handlers = {}
@@ -636,7 +652,7 @@ class ChildSignalTests(unittest.TestCase):
                 mock.patch.object(planrun, '_ExecutorLog'), \
                 mock.patch.object(planrun, '_sibling_guard', side_effect=guard), \
                 mock.patch.object(task, 'CodexAdapter', return_value=adapter), \
-                mock.patch.object(task, '_execute_attempt', return_value=None) as execute:
+                mock.patch.object(task, '_execute_attempt', return_value=None, side_effect=error) as execute:
             planrun._execute_child(state, mock.Mock(), connection, 1, mock.Mock())
         self.assertEqual(set(handlers), {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
         connection.close.assert_called_once_with()
@@ -677,6 +693,237 @@ class ChildSignalTests(unittest.TestCase):
         execute.assert_not_called()
         connection.send.assert_called_once_with(('error', 'cancelled'))
 
+    def test_child_sends_tamper_detail_without_changing_other_error_messages(self):
+        for detail in (None, 'runs: foreign.txt'):
+            with self.subTest(detail=detail):
+                _, connection, _ = self.run_child(lambda *args: None,
+                    error=isolation.StateTampered(detail))
+                connection.send.assert_called_once_with(('error', 'state_tampered', detail))
+
+    def test_child_ledger_tamper_still_sends_a_tamper_error(self):
+        _, connection, _ = self.run_child(lambda *args: None,
+            error=ledger.ForeignRecord())
+        connection.send.assert_called_once_with(('error', 'state_tampered',
+            'ledger: .orcexe/ledger.jsonl'))
+
+
+class TamperDetailTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.main = Path(temporary.name)
+        (self.main / '.orcexe/runs/own').mkdir(parents=True)
+        self.runs = self.main / '.orcexe/runs'
+        self.own = self.runs / 'own'
+        self.log = mock.Mock(path=self.main / '.orcexe/ledger.jsonl')
+        self.log.path.write_text('private ledger bytes')
+        self.log._anchor.return_value = None
+        marker = mock.patch.object(ledger, 'write_marker')
+        marker.start()
+        self.addCleanup(marker.stop)
+
+    def assert_tamper(self, change, detail):
+        guard = runguard.Guard(self.main, self.runs, self.log)
+        with self.assertRaises(isolation.StateTampered) as caught:
+            guard.run(change, self.own)
+        self.assertEqual(str(caught.exception), 'state_tampered')
+        self.assertEqual(caught.exception.tamper_detail, detail)
+        self.assertNotIn(str(self.main), detail)
+        self.assertNotIn('private', detail)
+        with self.assertRaises(isolation.StateTampered) as sticky:
+            guard.check()
+        self.assertEqual(sticky.exception.tamper_detail, detail)
+
+    def test_exception_detail_is_optional_and_does_not_change_reason(self):
+        for detail in (None, 'ledger: .orcexe/ledger.jsonl'):
+            error = isolation.StateTampered(detail)
+            self.assertEqual(str(error), 'state_tampered')
+            self.assertEqual(error.tamper_detail, detail)
+            self.assertFalse(hasattr(error, 'detail'))
+
+    def test_details_are_bounded_and_escape_control_characters(self):
+        for path in ('line\nbreak\t\x1b.txt', 'nested/' * 50 + 'foreign.txt'):
+            with self.subTest(path=path):
+                target = self.runs / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                guard = runguard.Guard(self.main, self.runs, self.log)
+                with self.assertRaises(isolation.StateTampered) as caught:
+                    guard.run(lambda: target.write_text('private output'), self.own)
+                detail = caught.exception.tamper_detail
+                self.assertTrue(detail.startswith('runs: '), detail)
+                self.assertLessEqual(len(detail), 240)
+                self.assertTrue(all(c.isprintable() for c in detail), repr(detail))
+                self.assertNotIn(str(self.main), detail)
+                self.assertNotIn('private output', detail)
+                target.unlink()
+
+    def test_ledger_check_precedes_controls_and_run_tree(self):
+        def change():
+            self.log.path.write_text('private replacement bytes')
+            (self.main / '.orcexe/do.lock').write_text('private lock')
+            (self.runs / 'foreign.txt').write_text('private output')
+        self.assert_tamper(change, 'ledger: .orcexe/ledger.jsonl')
+
+    def test_head_change_names_ref_without_its_value(self):
+        anchor = self.log._anchor.return_value = mock.Mock()
+        anchor.read.return_value = 'private head before'
+        self.assert_tamper(lambda: setattr(anchor.read, 'return_value', 'private head after'),
+                           'head: ' + ledger.HEAD_REF)
+
+    def test_each_control_change_names_only_control_path(self):
+        for name in ('do.lock', 'do.reclaim'):
+            with self.subTest(name=name):
+                path = self.main / '.orcexe' / name
+                self.assert_tamper(lambda: path.write_text('private control'), 'controls: .orcexe/' + name)
+                path.unlink()
+
+    def test_run_changes_name_first_disallowed_relative_path(self):
+        for operation in ('create', 'rewrite', 'remove', 'kind'):
+            with self.subTest(operation=operation):
+                path = self.runs / 'a.txt'
+                if operation != 'create':
+                    path.write_text('private original')
+                def change():
+                    (self.runs / 'z.txt').write_text('private other output')
+                    if operation in ('remove', 'kind'):
+                        path.unlink()
+                        if operation == 'kind':
+                            path.mkdir()
+                    else:
+                        path.write_text('private replacement')
+                self.assert_tamper(change, 'runs: a.txt')
+                if path.is_dir():
+                    path.rmdir()
+                else:
+                    path.unlink(missing_ok=True)
+                (self.runs / 'z.txt').unlink()
+
+    def test_observation_error_excludes_exception_text_and_absolute_path(self):
+        for closing in (False, True):
+            with self.subTest(closing=closing):
+                fingerprint = runguard.fingerprint
+                error = FileNotFoundError(2, 'private error text', str(self.runs / 'missing.txt'))
+                with mock.patch.object(runguard, 'fingerprint',
+                        side_effect=[fingerprint(self.runs), error] if closing else error):
+                    self.assert_tamper(lambda: None, 'runs: missing.txt')
+
+    def test_isolation_preserves_snapshot_detail_through_guarded_wrapper(self):
+        path = self.main / '.orcexe/control.json'
+        path.write_text('private original')
+
+        @isolation.guarded
+        def gate(*, repo_path):
+            try:
+                isolation.run(['fake'], cwd=repo_path, env={})
+            except isolation.StateTampered:
+                raise RuntimeError('gate swallowed tamper')
+
+        with mock.patch.object(isolation, 'backend', return_value='none'), \
+                mock.patch.object(isolation, 'verify'), \
+                mock.patch.object(isolation.proc, 'run', side_effect=lambda *a, **kw:
+                    path.write_text('private replacement')):
+            with self.assertRaises(isolation.StateTampered) as caught:
+                gate(repo_path=self.main)
+        self.assertEqual(caught.exception.tamper_detail, 'snapshot: .orcexe/control.json')
+        self.assertEqual(str(caught.exception), 'state_tampered')
+
+    def test_isolation_snapshot_read_errors_name_only_relative_path(self):
+        path = self.main / '.orcexe/control.json'
+        path.write_text('private control data')
+        original = os.open
+
+        def fail_control_read(filename, *args, **kwargs):
+            if Path(filename) == path:
+                raise PermissionError(13, 'private error data', str(path))
+            return original(filename, *args, **kwargs)
+
+        with mock.patch.object(os, 'open', side_effect=fail_control_read):
+            with self.assertRaises(isolation.StateTampered) as caught:
+                isolation.snapshot(self.main)
+        self.assertEqual(str(caught.exception), 'state_tampered')
+        self.assertEqual(caught.exception.tamper_detail, 'snapshot: .orcexe/control.json')
+
+    def test_isolation_verification_names_marker_or_ledger(self):
+        with mock.patch.object(ledger, 'Ledger') as log:
+            log.return_value.verify.side_effect = ValueError('private ledger data')
+            with self.assertRaises(isolation.StateTampered) as caught:
+                isolation.verify(self.main)
+        self.assertEqual(caught.exception.tamper_detail, 'ledger: .orcexe/ledger.jsonl')
+        (self.main / '.orcexe/state-tampered').touch()
+        with self.assertRaises(isolation.StateTampered) as caught:
+            isolation.verify(self.main)
+        self.assertEqual(caught.exception.tamper_detail, 'marker: .orcexe/state-tampered')
+
+
+class PlanTamperEventTests(unittest.TestCase):
+    setUp = pairing.PairingRunTests.setUp
+    dispatch = pairing.PairingRunTests.dispatch
+
+    def test_sequential_tamper_does_not_append_parallel_event(self):
+        with mock.patch.object(task, 'run_task', side_effect=isolation.StateTampered('runs: foreign.txt')):
+            result, code = planrun.run_plan('p')
+        self.assertEqual((code, result.get('reason')), (2, 'state_tampered'), result)
+        self.assertNotIn('tamper_detail', result)
+        self.assertNotIn('detail', result)
+        self.assertEqual(list(self.log.records(event='plan.tampered')), [])
+
+    def test_tamper_detail_survives_unwritable_or_damaged_ledger(self):
+        append_record = self.log.append
+        for failure in (OSError('private write error'), ValueError('private invalid data'),
+                        ledger.LedgerError('ledger_corrupt')):
+            def append_or_fail(event, *args, **kwargs):
+                if event == 'plan.tampered':
+                    raise failure
+                return append_record(event, *args, **kwargs)
+
+            with self.subTest(failure=type(failure).__name__), \
+                    mock.patch.object(planrun, '_parallel_supported', return_value=True), \
+                    mock.patch.object(planrun, '_run_pair',
+                        side_effect=isolation.StateTampered('runs: foreign.txt')), \
+                    mock.patch.object(self.log, 'append', side_effect=append_or_fail) as append:
+                result, code = planrun.run_plan('p', parallel=True)
+                self.assertEqual((code, result.get('reason'), result.get('tamper_detail')),
+                    (2, 'state_tampered', 'runs: foreign.txt'), result)
+                append.assert_called_with('plan.tampered', 'plan',
+                    dict(plan_id='p', detail='runs: foreign.txt'))
+
+    def test_tamper_event_registration_is_idempotent(self):
+        import runpy
+        shape = ledger._SHAPES['plan.tampered']
+        runpy.run_path(planrun.__file__)
+        self.assertIs(ledger._SHAPES['plan.tampered'], shape)
+
+
+class SequentialTamperCompatibilityTests(TaskFixture):
+    def assert_tamper_recovery(self, **options):
+        code, result, error = self.invoke(**options)
+        self.assertEqual((code, result['reason']), (1, 'state_tampered'), result)
+        self.assertNotIn('detail', result)
+        self.assertIn(ledger.TAMPER_HINT, error)
+        self.assertNotIn(planning.UNANCHORED_HINT, error)
+        self.assertNotIn('detail:', error)
+
+    def test_existing_marker_does_not_append_tamper_events(self):
+        (self.main / runguard.MARKER).touch()
+        before = self.log().path.read_bytes()
+        for parallel in (False, True):
+            with self.subTest(parallel=parallel), mock.patch.dict(os.environ, self.env, clear=True):
+                result, code = planrun.run_plan(self.saved['plan_id'], self.main, parallel=parallel)
+                self.assertEqual((code, result.get('reason')), (2, 'state_tampered'), result)
+                self.assertNotIn('tamper_detail', result)
+                self.assertNotIn('detail', result)
+                self.assertEqual(self.log().path.read_bytes(), before)
+
+    def test_existing_marker_keeps_sequential_repair_guidance(self):
+        (self.main / runguard.MARKER).touch()
+        self.assert_tamper_recovery()
+        self.assertEqual(self.requests, [])
+
+    def test_run_guard_tamper_keeps_sequential_repair_guidance(self):
+        def tamper(request):
+            (self.main / '.orcexe/runs/foreign.txt').write_text('unexpected output')
+        self.assert_tamper_recovery(after=tamper)
+
 
 class SequentialCompatibilityTests(unittest.TestCase):
     setUp = pairing.PairingRunTests.setUp
@@ -706,12 +953,12 @@ class ParallelFallbackTests(unittest.TestCase):
                 mock.patch.object(planrun.multiprocessing, 'get_context') as context:
             self.run_task.side_effect = interrupted
             result, code = planrun.run_plan('p', parallel=True)
-            self.assertEqual((code, result['state']), (130, 'interrupted'))
+            self.assertEqual((code, result['state']), (130, 'interrupted'), result)
             self.run_task.side_effect = self.dispatch
             result, code = planrun.run_plan('p', parallel=True, resume=True)
-            self.assertEqual((code, result['state'], self.calls), (0, 'completed', ['T1', 'T2']))
+            self.assertEqual((code, result['state'], self.calls), (0, 'completed', ['T1', 'T2']), result)
             before = self.log.path.read_bytes()
-            self.assertEqual(planrun.run_plan('p', parallel=True, resume=True), (result, code))
+            self.assertEqual(planrun.run_plan('p', parallel=True, resume=True), (result, code), result)
             self.assertEqual(self.log.path.read_bytes(), before)
             decide.assert_not_called()
             paired.assert_not_called()

@@ -26,8 +26,18 @@ _active = ContextVar('orcexe_isolation', default=None)
 
 
 class StateTampered(ValueError):
-    def __init__(self):
+    def __init__(self, detail=None):
         super().__init__('state_tampered')
+        # Generic .detail means an unanchored plan decision to existing CLI callers.
+        self.tamper_detail = _short_detail(detail)
+
+
+def _short_detail(detail):
+    """Bound a check/path diagnostic and escape untrusted filename controls."""
+    if detail is None:
+        return None
+    safe = ''.join(char if char.isprintable() else ascii(char)[1:-1] for char in detail)
+    return safe if len(safe) <= 240 else safe[:237] + '...'
 
 
 def backend():
@@ -123,34 +133,37 @@ def snapshot(repo):
     root = Path(repo) / '.orcexe'
     result = {}
     if root.is_symlink():
-        raise StateTampered()
+        raise StateTampered('snapshot: .orcexe')
     for folder, dirs, files in os.walk(root, followlinks=False):
         for name in dirs + files:
             path = Path(folder) / name
-            info = path.lstat()
-            kind = stat.S_IFMT(info.st_mode)
-            if stat.S_ISLNK(info.st_mode):
-                data = os.fsencode(os.readlink(path))
-            elif stat.S_ISREG(info.st_mode):
-                fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-                with os.fdopen(fd, 'rb') as handle:
-                    data = handle.read()
-            elif stat.S_ISDIR(info.st_mode):
-                data = b''
-            else:
-                raise StateTampered()
-            result[path.relative_to(root).as_posix()] = (kind, stat.S_IMODE(info.st_mode),
-                                                        hashlib.sha256(data).hexdigest())
+            relative = path.relative_to(root).as_posix()
+            try:
+                info = path.lstat()
+                kind = stat.S_IFMT(info.st_mode)
+                if stat.S_ISLNK(info.st_mode):
+                    data = os.fsencode(os.readlink(path))
+                elif stat.S_ISREG(info.st_mode):
+                    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+                    with os.fdopen(fd, 'rb') as handle:
+                        data = handle.read()
+                elif stat.S_ISDIR(info.st_mode):
+                    data = b''
+                else:
+                    raise StateTampered('snapshot: .orcexe/' + relative)
+            except OSError:
+                raise StateTampered('snapshot: .orcexe/' + relative) from None
+            result[relative] = (kind, stat.S_IMODE(info.st_mode), hashlib.sha256(data).hexdigest())
     return result
 
 
 def verify(repo):
     if os.path.lexists(Path(repo) / '.orcexe/state-tampered'):
-        raise StateTampered()
+        raise StateTampered('marker: .orcexe/state-tampered')
     try:
         ledger.Ledger(ledger.default_path(repo)).verify()
     except (OSError, ValueError, ledger.LedgerError):
-        raise StateTampered() from None
+        raise StateTampered('ledger: .orcexe/ledger.jsonl') from None
 
 
 class Session:
@@ -158,13 +171,15 @@ class Session:
         self.repo = Path(repo)
         self.used = []
         self.tampered = False
+        self.tamper_detail = None
 
     @property
     def mode(self):
         return 'none' if not self.used or 'none' in self.used else self.used[0]
 
-    def poison(self):
+    def poison(self, detail=None):
         self.tampered = True
+        self.tamper_detail = self.tamper_detail or _short_detail(detail) or 'isolation: .orcexe'
         # T55: the marker carries the last ledger state this command trusted, for repair.
         ledger.write_marker(self.repo / '.orcexe', ledger.trusted(ledger.default_path(self.repo)))
 
@@ -179,7 +194,7 @@ def guarded(function):
             return function(*args, **kwargs)
         except Exception:
             if session.tampered:
-                raise StateTampered() from None
+                raise StateTampered(session.tamper_detail) from None
             raise
         finally:
             _active.reset(token)
@@ -214,9 +229,9 @@ def run(argv, *, cwd, env, **kwargs):
         try:
             verify(session.repo)
             before = snapshot(session.repo)
-        except Exception:
-            session.poison()
-            raise StateTampered() from None
+        except Exception as error:
+            session.poison(getattr(error, 'tamper_detail', None))
+            raise StateTampered(session.tamper_detail) from None
     with tempfile.TemporaryDirectory(prefix='orcexe-step-') as raw:
         temporary = Path(raw).resolve()
         environment = dict(env)
@@ -245,14 +260,21 @@ def run(argv, *, cwd, env, **kwargs):
             return result
         finally:
             if session is not None:
+                detail = None
                 try:
-                    same = snapshot(session.repo) == before
+                    after = snapshot(session.repo)
+                    key = next((key for key in sorted(set(before) | set(after))
+                                if before.get(key) != after.get(key)), None)
+                    same = key is None
+                    if not same:
+                        detail = 'snapshot: .orcexe/' + key
                     verify(session.repo)
-                except Exception:
+                except Exception as error:
                     same = False
+                    detail = detail or getattr(error, 'tamper_detail', None)
                 if not same:
-                    session.poison()
-                    raise StateTampered()
+                    session.poison(detail)
+                    raise StateTampered(session.tamper_detail)
 
 
 def evidence(result):
