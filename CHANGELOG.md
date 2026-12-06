@@ -1,5 +1,11 @@
 ## Unreleased
 
+### T114 — Install guide (v0.5 slice 0.5e); test runner no longer orphans workers.
+
+- New `docs/install.md`: install and removal for Claude Code, Codex and Cursor, cleanup with `orcexe clean`, and platform status (macOS and Linux supported, Windows experimental).
+- Stopping `tests/tools/run_tests.py` (for example by a gate timeout) now stops every running test worker instead of leaving them orphaned.
+- CI job timeout raised to 25 minutes.
+
 ### T113 — Cursor host and `orcexe host install` (v0.5 slice 0.5d).
 
 - New cursor host declaration, detected from Cursor agent environment markers; the innermost-host-wins rule and Claude Code / Codex detection are unchanged. `orcexe doctor` passes in a Cursor session.

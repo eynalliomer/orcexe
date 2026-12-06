@@ -190,6 +190,8 @@ exist, refuses symlinks, and moves them into
 `projects/.orcexe-removed/<UTC>/` without deletion or reading contents. Live,
 unknown and pre-existing user dirs are kept; removed entries remain in the ledger.
 
+Installing and removing orcexe (Claude Code, Codex, Cursor) and platform notes: see [`docs/install.md`](docs/install.md).
+
 ## Local readiness
 
 Run `orcexe doctor` first. It checks OS/architecture, Python, Git, repository disk
