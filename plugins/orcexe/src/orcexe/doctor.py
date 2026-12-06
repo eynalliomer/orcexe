@@ -121,7 +121,8 @@ def validate_env(d):
     _keys(host, ("tool", "detected_by", "capabilities"))
     _require(host["tool"] in (*TOOLS, "none"))
     _require(host["detected_by"] in ({"codex": ("env:CODEX_THREAD_ID", "env:CODEX_SANDBOX"),
-             "claude-code": ("env:CLAUDECODE",), "none": ("none",)}.get(host["tool"], ())))
+             "cursor": ("env:CURSOR_AGENT",), "claude-code": ("env:CLAUDECODE",),
+             "none": ("none",)}.get(host["tool"], ())))
     _require(isinstance(host["capabilities"], list))
     for capability in host["capabilities"]:
         _check(capability, True)
@@ -199,7 +200,7 @@ def _adapter(tool, quick=False, *, budget_scale=1):
     # Do not even fetch billing overrides or host-marker values. Adapters get
     # a detached environment with those names absent, before their own filter.
     env = {name: os.environ[name] for name in os.environ
-           if name not in (*_ENV_WARN, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX")}
+           if name not in (*_ENV_WARN, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT")}
     options = dict(env=env, detect_timeout_s=budgets["detect"],
                    auth_timeout_s=budgets["auth"], kill_grace_s=budgets["kill_grace"])
     if tool == "codex":

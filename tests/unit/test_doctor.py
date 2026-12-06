@@ -352,11 +352,11 @@ class DoctorTests(unittest.TestCase):
     def test_environment_presence_does_not_read_values(self):
         class NamesOnly(dict):
             def __getitem__(self, key):
-                if key in (*doctor._ENV_WARN, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX"):
+                if key in (*doctor._ENV_WARN, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT"):
                     raise AssertionError("secret read")
                 return super().__getitem__(key)
         env = NamesOnly(dict(os.environ, **{name: "ignored" for name in
-                        (*doctor._ENV_WARN, "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX")}))
+                        (*doctor._ENV_WARN, "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CURSOR_AGENT")}))
         with mock.patch.object(doctor.os, "environ", env):
             data, _ = self.run_doctor(tool="claude-code", quick=True, no_cache=True)
         ids = {c["id"] for c in data["checks"]}
@@ -364,6 +364,24 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(data["host"]["tool"], "codex")
         self.assertTrue(all(c["status"] == "info" for c in data["host"]["capabilities"]))
         doctor.validate_env(data)
+
+    def test_doctor_cursor_host_and_marker_validation(self):
+        with mock.patch.dict(os.environ, dict(self.env, CURSOR_AGENT="", CLAUDECODE=""), clear=True):
+            code, output = self.invoke("doctor", "--no-cache", "--json")
+        self.assertEqual(code, 0, output)
+        data = json.loads(output)
+        self.assertEqual(data["host"]["tool"], "cursor")
+        self.assertEqual(data["host"]["detected_by"], "env:CURSOR_AGENT")
+        self.assertTrue(all(c["status"] == "info" and c["evidence"] == "declared"
+                            for c in data["host"]["capabilities"]))
+        self.assertEqual(data["summary"]["fail"], 0)
+        doctor.validate_env(data)
+        for marker in ("env:CODEX_THREAD_ID", "env:CODEX_SANDBOX", "env:CLAUDECODE", "none"):
+            changed = copy.deepcopy(data)
+            changed["host"]["detected_by"] = marker
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                doctor.validate_env(changed)
+        self.assert_model_free()
 
     def test_probe_calls_only_requested_method_and_rejects_unknown_quota(self):
         adapter = doctor._adapter("cursor")
