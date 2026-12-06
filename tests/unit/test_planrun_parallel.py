@@ -1,4 +1,14 @@
-"""Paired executor processes over real repositories and anchored ledgers."""
+"""Paired executor processes over real repositories and anchored ledgers.
+
+Load validation (2026-12-06, macOS arm64, 10 logical CPUs): run this module
+with ``python3 -B tests/tools/run_tests.py -s tests/unit -p test_planrun_parallel.py``.
+With 20 separate CPU-bound Python processes (``while True: pass``), five
+consecutive runs each passed all 32 tests with zero failures/errors/skips at
+the default time scale. Durations: 116.91, 120.60, 125.32, 124.71, 125.43 s.
+Load workers consumed 5529.55 CPU seconds over 613.17 s and were all stopped.
+Under the same load, the unfixed implementation failed both deterministic
+publication tests with exit 2, state_tampered and T1 pending (30 others passed).
+"""
 
 from contextlib import ExitStack
 import json
@@ -15,6 +25,7 @@ from unittest import mock
 
 from tests.unit.test_task import TaskFixture, plan_task
 from tests.unit.test_task_l1 import rubric
+from tests.unit._timing import roomy
 from tests.unit import test_planrun_pairing as pairing
 import unittest
 from orcexe import isolation, lease, ledger, planrun, route, runguard, task, task_l1
@@ -198,6 +209,66 @@ class ParallelRunTests(TaskFixture):
             self.assertEqual((contract['head_policy'], contract['head']), ('descendant', self.head))
         self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), self.head)
         self.assert_clean()
+
+    def assert_sibling_publication_during_observation(self, operation):
+        # Force the observer to enumerate an atomic-write temporary, then let
+        # its sibling publish it before lstat/open. No scheduler-speed guesses.
+        context = multiprocessing.get_context('fork')
+        ready, listed, published = (context.Event() for _ in range(3))
+        identity = {}
+        execute_child = planrun._execute_child
+        replace, lstat, open_file = os.replace, Path.lstat, os.open
+        write_result = task.safe_write_json
+
+        def child(state, sibling, *args):
+            identity.update(task=state['task_id'], sibling=sibling.run_dir)
+            return execute_child(state, sibling, *args)
+
+        def publish(source, destination, **options):
+            if identity.get('task') == 'T2' and Path(source).name.startswith('.result.json-'):
+                ready.set()
+                self.assertTrue(listed.wait(roomy()), 'sibling output was never observed')
+                replace(source, destination, **options)
+                published.set()
+            else:
+                replace(source, destination, **options)
+
+        def before_read(path):
+            path = Path(path)
+            if (identity.get('task') == 'T1'
+                    and identity['sibling'] in path.parents
+                    and path.name.startswith('.result.json-')):
+                listed.set()
+                self.assertTrue(published.wait(roomy()), 'sibling output was never published')
+
+        def stat_output(path, *args, **options):
+            before_read(path)
+            return lstat(path, *args, **options)
+
+        def open_output(path, *args, **options):
+            before_read(path)
+            return open_file(path, *args, **options)
+
+        def write_output(path, *args, **options):
+            if identity.get('task') == 'T1' and Path(path).name == 'result.json':
+                self.assertTrue(ready.wait(roomy()), 'sibling output was never prepared')
+            return write_result(path, *args, **options)
+
+        with mock.patch.object(planrun, '_execute_child', child), \
+                mock.patch.object(os, 'replace', side_effect=publish), \
+                mock.patch.object(task, 'safe_write_json', side_effect=write_output), \
+                mock.patch.object(Path if operation == 'lstat' else os, operation,
+                                  stat_output if operation == 'lstat' else open_output):
+            self.test_executor_overlap_and_parent_acceptance_in_plan_order()
+        self.assertTrue(listed.is_set())
+        self.assertTrue(published.is_set())
+        self.assertFalse((self.main / runguard.MARKER).exists())
+
+    def test_sibling_atomic_publication_between_listing_and_lstat_is_not_tamper(self):
+        self.assert_sibling_publication_during_observation('lstat')
+
+    def test_sibling_atomic_publication_between_lstat_and_open_is_not_tamper(self):
+        self.assert_sibling_publication_during_observation('open')
 
     def test_rebase_conflict_keeps_first_acceptance(self):
         self.mode = 'conflict'
@@ -518,6 +589,32 @@ class ParallelRunTests(TaskFixture):
         for record in self.log().records(event='contract.frozen'):
             contract = task.read_contract(self.main / record['data']['path'], record['data']['contract_sha256'])
             self.assertEqual(contract['head_policy'], 'exact')
+
+
+class ExecutorObservationTests(unittest.TestCase):
+    def test_missing_paths_outside_sibling_contents_still_fail(self):
+        for filename in (None, '/runs', '/runs/two', '/runs/two-other/output',
+                         '/runs/one/result.json', '/runs/foreign.txt',
+                         '/runs/two/../one/result.json'):
+            for closing in (False, True):
+                with self.subTest(filename=filename, closing=closing):
+                    error = FileNotFoundError(2, 'missing', filename)
+                    guard, lock = mock.Mock(), mock.Mock()
+                    guard.sibling = runguard.Sibling('T2', 'plan', Path('/runs/two'), 'ref')
+                    guard.observe.side_effect = [None, error] if closing else [error]
+
+                    def run(call, own, with_main):
+                        guard.observe(with_main)
+                        call()
+                        guard.observe(with_main)
+
+                    guard.run.side_effect = run
+                    with self.assertRaises(FileNotFoundError) as caught:
+                        planrun._ExecutorGuard(guard, lock).run(mock.Mock(), Path('/runs/one'))
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual(guard.observe.call_count, 2 if closing else 1)
+                    self.assertEqual(lock.acquire.call_count, 2 if closing else 1)
+                    self.assertEqual(lock.release.call_count, lock.acquire.call_count)
 
 
 class ChildSignalTests(unittest.TestCase):

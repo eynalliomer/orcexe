@@ -586,19 +586,36 @@ class _ExecutorGuard:
         original = self.guard.observe
         observations, retained = 0, False
 
+        def snapshot(with_main):
+            while True:
+                try:
+                    return original(with_main)
+                except FileNotFoundError as error:
+                    sibling = self.guard.sibling
+                    if sibling is None or error.filename is None:
+                        raise
+                    missing = Path(os.path.abspath(error.filename))
+                    boundary = Path(os.path.abspath(sibling.run_dir))
+                    if boundary not in missing.parents:
+                        raise
+                    # A sibling may publish/replace its output while fingerprint
+                    # walks that tree. Retry the whole observation under the
+                    # same ledger lock; own files and boundary ancestors remain
+                    # strict, and Guard still validates every completed snapshot.
+
         def observe(with_main=False):
             nonlocal observations, retained
             self.lock.acquire()
             observations += 1
             if observations == 1:
                 try:
-                    return original(with_main)
+                    return snapshot(with_main)
                 finally:
                     self.lock.release()
             # The closing observation and the existing sibling-prefix validation
             # must see the same tail. The executor call itself holds no lock.
             retained = True
-            return original(with_main)
+            return snapshot(with_main)
 
         self.guard.observe = observe
         try:
