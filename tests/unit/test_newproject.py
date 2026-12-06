@@ -8,6 +8,100 @@ from tests.unit.test_gitutil import GitFixture
 from orcexe import intake, newproject, questions
 
 
+class StarterStackTests(unittest.TestCase):
+    def test_fixed_table_has_four_or_five_complete_stacks(self):
+        self.assertIn(len(newproject.STACKS), (4, 5))
+        self.assertEqual(len({stack['id'] for stack in newproject.STACKS}),
+                         len(newproject.STACKS))
+        self.assertEqual(len({stack['label'] for stack in newproject.STACKS}),
+                         len(newproject.STACKS))
+        for stack in newproject.STACKS:
+            with self.subTest(stack=stack['id']):
+                self.assertEqual(set(stack), {'id', 'label', 'test', 'lint'})
+                self.assertTrue(all(type(value) is str and value.strip()
+                                    for value in stack.values()))
+
+    def test_unmatched_constraints_keep_table_order(self):
+        labels = [stack['label'] for stack in newproject.STACKS]
+        for constraints in ('', 'No fixed constraints', 'Use a desktop toolkit'):
+            with self.subTest(constraints=constraints):
+                unknown = newproject.stack_unknown(constraints)
+                self.assertEqual(set(unknown), {'question', 'candidate_answers', 'evidence'})
+                self.assertTrue(unknown['question'])
+                self.assertEqual(unknown['candidate_answers'], labels)
+                self.assertEqual(unknown['evidence'], [])
+
+    def test_label_words_match_case_insensitively_and_keep_other_choices_in_order(self):
+        for stack in newproject.STACKS:
+            with self.subTest(stack=stack['id']):
+                constraints = 'Constraints: ' + ', '.join(reversed(stack['label'].upper().split()))
+                answers = newproject.stack_unknown(constraints)['candidate_answers']
+                self.assertEqual(answers, [stack['label']] + [
+                    other['label'] for other in newproject.STACKS if other != stack])
+
+    def test_partial_words_do_not_match_and_multiple_matches_keep_table_order(self):
+        labels = [stack['label'] for stack in newproject.STACKS]
+        for stack in newproject.STACKS:
+            constraints = ' '.join(word + 'ish' for word in stack['label'].split())
+            self.assertEqual(newproject.stack_unknown(constraints)['candidate_answers'], labels)
+        matches = newproject.STACKS[1:3]
+        constraints = ' '.join(stack['label'] for stack in reversed(matches))
+        self.assertEqual(newproject.stack_unknown(constraints)['candidate_answers'],
+                         [stack['label'] for stack in matches] + [labels[0]] + labels[3:])
+
+    def test_unknowns_and_their_lists_are_fresh(self):
+        first = newproject.stack_unknown('')
+        second = newproject.stack_unknown('')
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+        self.assertIsNot(first['candidate_answers'], second['candidate_answers'])
+        self.assertIsNot(first['evidence'], second['evidence'])
+        first['candidate_answers'].clear()
+        first['evidence'].append('Changed')
+        self.assertEqual(second, newproject.stack_unknown(''))
+        self.assertEqual(second['candidate_answers'],
+                         [stack['label'] for stack in newproject.STACKS])
+
+    def test_goals_name_problem_test_commands_and_ci_for_every_stack(self):
+        problem = 'Help teachers schedule lessons'
+        for stack in newproject.STACKS:
+            with self.subTest(stack=stack['id']):
+                goal = newproject.skeleton_goal(problem, stack['id'])
+                self.assertLess(len(goal), 600)
+                for required in (problem, 'one passing test', stack['lint'],
+                                 stack['test'], '.github/workflows/ci.yml'):
+                    self.assertIn(required, goal)
+                self.assertEqual(goal, newproject.skeleton_goal(problem, stack['id']))
+
+    def test_long_and_multiline_problems_preserve_goal_limit_and_required_details(self):
+        for stack in newproject.STACKS:
+            for problem in ('Schedule\n lessons\t for teachers', 'Schedule lessons ' * 1000,
+                            'Öğretmenler için ders planla ' * 1000, ''):
+                with self.subTest(stack=stack['id'], length=len(problem)):
+                    goal = newproject.skeleton_goal(problem, stack['id'])
+                    self.assertLess(len(goal), 600)
+                    self.assertNotIn('\n', goal)
+                    self.assertNotIn('\t', goal)
+                    for required in (' '.join(problem.split())[:30], 'one passing test',
+                                     stack['lint'], stack['test'], '.github/workflows/ci.yml'):
+                        self.assertIn(required, goal)
+
+    def test_unknown_stack_id_raises_value_error(self):
+        for stack_id in ('missing', '', newproject.STACKS[0]['label']):
+            with self.subTest(stack_id=stack_id):
+                with self.assertRaises(ValueError):
+                    newproject.skeleton_goal('Schedule lessons', stack_id)
+
+    def test_helpers_are_offline_without_process_or_file_io(self):
+        with mock.patch('builtins.open', side_effect=AssertionError('file IO')), \
+                mock.patch('io.open', side_effect=AssertionError('file IO')), \
+                mock.patch('subprocess.Popen', side_effect=AssertionError('process IO')), \
+                mock.patch('socket.socket', side_effect=AssertionError('network IO')):
+            for stack in newproject.STACKS:
+                self.assertTrue(newproject.stack_unknown(stack['label'])['candidate_answers'])
+                self.assertTrue(newproject.skeleton_goal('Schedule lessons', stack['id']))
+
+
 class InterviewTests(unittest.TestCase):
     TOPICS = (
         'What is being built?',

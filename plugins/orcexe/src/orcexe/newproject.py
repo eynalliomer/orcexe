@@ -2,12 +2,58 @@
 
 from fnmatch import fnmatchcase
 import os
+import re
 import time
 
 from orcexe import intake, questions
 
 
 _SCAFFOLDING = ('README*', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig')
+
+STACKS = (
+    dict(id='python-cli', label='Python CLI',
+         test='python -m unittest discover', lint='ruff check .'),
+    dict(id='typescript-web', label='TypeScript Web',
+         test='npm test', lint='npm run lint'),
+    dict(id='go-cli', label='Go CLI',
+         test='GOPROXY=off GOSUMDB=off go test ./...', lint='go vet ./...'),
+    dict(id='rust-cli', label='Rust CLI',
+         test='cargo test --offline', lint='cargo clippy --offline -- -D warnings'),
+)
+
+
+def stack_unknown(brief_constraints):
+    """Return a fresh stack choice, preferring labels whose words all appear.
+
+    Matching ignores case, punctuation, and word order. Ties and unmatched
+    choices retain table order; commands are data and are never executed.
+    """
+    words = set(re.findall(r'\w+', brief_constraints.casefold()))
+    ordered = sorted(STACKS, key=lambda stack:
+                     not set(re.findall(r'\w+', stack['label'].casefold())) <= words)
+    return dict(question='Which starter stack should the walking skeleton use?',
+                candidate_answers=[stack['label'] for stack in ordered], evidence=[])
+
+
+def skeleton_goal(brief_problem, stack_id):
+    """Describe the smallest tested skeleton in fewer than 600 characters.
+
+    Long problems are shortened so the commands and CI workflow stay intact.
+    This only builds text; it neither scaffolds files nor executes commands.
+    """
+    stack = next((stack for stack in STACKS if stack['id'] == stack_id), None)
+    if stack is None:
+        raise ValueError('Unknown starter stack: ' + str(stack_id))
+    prefix = 'Build a walking skeleton for '
+    suffix = (': add one passing test for the core behavior; '
+              f"lint with `{stack['lint']}`; test with `{stack['test']}`; "
+              'CI workflow `.github/workflows/ci.yml` runs both commands.')
+    problem = ' '.join(brief_problem.split())
+    available = 599 - len(prefix) - len(suffix)
+    if len(problem) > available:
+        problem = problem[:available - 1].rstrip() + '…'
+    return prefix + problem + suffix
+
 
 # N1 order: product, users, done criteria, constraints, exclusions. Cues are
 # deliberately small, case-insensitive substring hints, not an intent parser.
