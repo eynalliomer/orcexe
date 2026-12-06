@@ -51,7 +51,7 @@ class CIWorkflowTests(unittest.TestCase):
     def test_matrix_and_commands(self):
         self.assertEqual(set(self.workflows['ci.yml']['jobs']), {'test'})
         job = self.workflows['ci.yml']['jobs']['test']
-        self.assertEqual(job['timeout-minutes'], 15)
+        self.assertEqual(job['timeout-minutes'], 25)
         self.assertIs(job['strategy']['fail-fast'], False)
         self.assertEqual(job['runs-on'], '${{ matrix.os }}')
         self.assertEqual(job['continue-on-error'], '${{ matrix.experimental }}')
