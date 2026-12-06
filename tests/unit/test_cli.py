@@ -1,9 +1,11 @@
 """Exercise CLI behavior through its public entry points."""
 
+import ast
 import json
 import io
 import os
 import shutil
+import signal
 from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import warnings
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +24,25 @@ from orcexe import exitcodes, gitutil
 
 
 class CliTests(unittest.TestCase):
+    def test_source_modules_compile_without_syntax_warnings(self):
+        sources = sorted((PLUGIN / "src").rglob("*.py"))
+        self.assertTrue(sources)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SyntaxWarning)
+            for path in sources:
+                with self.subTest(path=path.relative_to(PLUGIN)):
+                    compile(path.read_bytes(), str(path), "exec")
+
+    def test_run_do_has_no_control_flow_exit_in_finally(self):
+        tree = ast.parse((PLUGIN / "src/orcexe/do.py").read_bytes())
+        run_do = next(node for node in tree.body
+                      if isinstance(node, ast.FunctionDef) and node.name == "run_do")
+        for node in ast.walk(run_do):
+            if isinstance(node, ast.Try):
+                for statement in node.finalbody:
+                    self.assertFalse(any(isinstance(child, (ast.Return, ast.Break, ast.Continue))
+                                         for child in ast.walk(statement)))
+
     def test_task_and_plan_load_max_parsing(self):
         from orcexe import cli
         commands = ((['task', '--plan', 'p', '--task', 'T1'], 'orcexe.task.task_command'),
@@ -189,6 +211,103 @@ class CliTests(unittest.TestCase):
                 env=dict(os.environ, ORCEXE_LOAD_MAX="0"),
             )
         self.assert_version(result)
+
+
+class DoLockCleanupTests(unittest.TestCase):
+    def setUp(self):
+        from orcexe import do
+        self.do = do
+        temporary = tempfile.TemporaryDirectory(prefix="orcexe-do-cleanup-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.lock = self.root / ".orcexe/do.lock"
+        for target, value in (("gitutil.resolve_repo_path", self.root),
+                              ("gitutil.is_repo", True),
+                              ("gitutil.main_worktree", str(self.root)),
+                              ("fsio.require_main_orcexe", None)):
+            patch = mock.patch("orcexe.do." + target, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch("orcexe.do._exclude", side_effect=do._DoFailure("before dispatch"))
+        self.before_cleanup = patch.start()
+        self.addCleanup(patch.stop)
+
+    def invoke(self):
+        return self.do.run_do("task", self.root)
+
+    def test_owned_lock_is_removed(self):
+        result = self.invoke()
+        self.assertEqual(result["exit_code"], exitcodes.FAIL)
+        self.assertFalse(self.lock.exists())
+
+    def test_replaced_lock_is_preserved(self):
+        def replace_lock(main):
+            self.lock.rename(self.lock.with_suffix(".old"))
+            self.lock.write_text("replacement")
+            raise self.do._DoFailure("before dispatch")
+        self.before_cleanup.side_effect = replace_lock
+        self.assertEqual(self.invoke()["exit_code"], exitcodes.FAIL)
+        self.assertEqual(self.lock.read_text(), "replacement")
+
+    def test_already_removed_lock_is_ignored(self):
+        def remove_lock(main):
+            self.lock.unlink()
+            raise self.do._DoFailure("before dispatch")
+        self.before_cleanup.side_effect = remove_lock
+        self.assertEqual(self.invoke()["exit_code"], exitcodes.FAIL)
+        self.assertFalse(self.lock.exists())
+
+    def test_release_requires_both_device_and_inode_to_match(self):
+        acquired = mock.Mock(st_dev=1, st_ino=2)
+        for device, inode in ((1, 2), (9, 2), (1, 9)):
+            with self.subTest(device=device, inode=inode):
+                path = mock.Mock()
+                path.stat.return_value = mock.Mock(st_dev=device, st_ino=inode)
+                self.assertIsNone(self.do._release_lock(path, acquired))
+                self.assertEqual(path.unlink.call_count, int((device, inode) == (1, 2)))
+
+    def test_release_handles_missing_lock_and_os_errors(self):
+        acquired = mock.Mock(st_dev=1, st_ino=2)
+        for operation in ("stat", "unlink"):
+            for error in (FileNotFoundError("gone"), PermissionError("cannot release")):
+                with self.subTest(operation=operation, error=type(error)):
+                    path = mock.Mock()
+                    path.stat.return_value = acquired
+                    getattr(path, operation).side_effect = error
+                    result = self.do._release_lock(path, acquired)
+                    self.assertIs(result, None if isinstance(error, FileNotFoundError) else error)
+        path = mock.Mock()
+        self.assertIsNone(self.do._release_lock(path, None))
+        path.stat.assert_not_called()
+        path.unlink.assert_not_called()
+
+    def test_release_error_returns_internal_error_and_restores_handlers(self):
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if os.name == "posix" else ()
+        handlers = {sig: signal.getsignal(sig) for sig in signals}
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("cannot release")):
+            result = self.invoke()
+        self.assertEqual((result["verdict"], result["exit_code"]), ("failed", exitcodes.INTERNAL))
+        self.assertIn("cannot release", result["message"])
+        self.assertTrue(self.lock.exists())
+        self.assertEqual({sig: signal.getsignal(sig) for sig in signals}, handlers)
+
+    def test_release_error_does_not_mask_propagating_exception(self):
+        for error in (SystemExit("original"), RuntimeError("original")):
+            with self.subTest(error=type(error)):
+                self.before_cleanup.side_effect = (error if isinstance(error, SystemExit)
+                                                   else self.do.isolation.StateTampered())
+                report = self.do._report
+                def report_once(*args, **kwargs):
+                    if report_mock.call_count == 1 and isinstance(error, RuntimeError):
+                        raise error
+                    return report(*args, **kwargs)
+                with mock.patch.object(Path, "unlink", side_effect=PermissionError("cannot release")), \
+                        mock.patch.object(self.do, "_report", side_effect=report_once) as report_mock, \
+                        self.assertRaises(type(error)) as caught:
+                    self.invoke()
+                self.assertIs(caught.exception, error)
+                self.assertTrue(self.lock.exists())
+                self.lock.unlink()
 
 
 class TrustCliTests(unittest.TestCase):

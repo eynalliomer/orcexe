@@ -182,6 +182,21 @@ def _acquire(path, task_id, on_abandoned):
     return None
 
 
+def _release_lock(path, lock_info):
+    """Release only our lock, returning cleanup errors without masking exceptions."""
+    if lock_info is None:
+        return None
+    try:
+        current = path.stat()
+        if (current.st_dev, current.st_ino) == (lock_info.st_dev, lock_info.st_ino):
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        return error
+    return None
+
+
 def _git(main, *args, index=None, identity=None, allow_failure=False):
     """Match gate_lite's hardened Git setup; never inherit Git overrides."""
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "PATHEXT")
@@ -408,7 +423,8 @@ def run_do(task, repo=None, *, dry_run=False, timeout=1800, model_constraint=Non
         if directory:
             try:
                 safe_write_text(directory / "internal-error.txt",
-                                       redact.redact_text(traceback.format_exc()), mode=0o600)
+                                       redact.redact_text("".join(traceback.format_exception(
+                                           type(error), error, error.__traceback__))), mode=0o600)
             except Exception:
                 pass
         summary.pop("land_commands", None)
@@ -419,7 +435,8 @@ def run_do(task, repo=None, *, dry_run=False, timeout=1800, model_constraint=Non
         except Exception:
             return _report(summary)
 
-    try:
+    def execute():
+        nonlocal log, directory, lock_info, lock_path, task_id, adapter, run_id, received, state
         if os.name == "posix" and threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 handlers[sig] = signal.signal(sig, on_signal)
@@ -640,53 +657,57 @@ def run_do(task, repo=None, *, dry_run=False, timeout=1800, model_constraint=Non
         if verdict == "escalated":
             log.append("lane.escalated", task_id, dict(from_lane="fast", to_lane="standard", reason=failed["id"]))
         return report
-    except (isolation.StateTampered, ledger.ForeignRecord):
-        summary.pop('land_commands', None)
-        summary.update(verdict='failed', exit_code=exitcodes.FAIL, reason='state_tampered',
-                       failed_check='state_tampered', detail='state_tampered')
-        if log:
+
+    def execute_with_reporting():
+        nonlocal received
+        try:
+            return execute()
+        except (isolation.StateTampered, ledger.ForeignRecord):
+            summary.pop('land_commands', None)
+            summary.update(verdict='failed', exit_code=exitcodes.FAIL, reason='state_tampered',
+                           failed_check='state_tampered', detail='state_tampered')
+            if log:
+                try:
+                    log.append("task.state", task_id, {"from": state, "to": "failed", "reason": "state_tampered"})
+                except Exception:
+                    pass  # A forged or moved ledger must not mask the terminal reason.
             try:
-                log.append("task.state", task_id, {"from": state, "to": "failed", "reason": "state_tampered"})
+                return _report(summary, directory)
+            except (OSError, ValueError):
+                return _report(summary)
+        except (KeyboardInterrupt, _Cancelled):
+            received = received or signal.SIGINT
+            reason = "signal_" + signal.Signals(received).name
+            summary.pop("land_commands", None)
+            summary.update(verdict="cancelled", exit_code=exitcodes.FAIL, signal_exit_code=128 + received,
+                           message="Cancelled: " + reason)
+            try:
+                report = _report(summary, directory)
             except Exception:
-                pass  # A forged or moved ledger must not mask the terminal reason.
-        try:
-            return _report(summary, directory)
-        except (OSError, ValueError):
-            return _report(summary)
-    except (KeyboardInterrupt, _Cancelled):
-        received = received or signal.SIGINT
-        reason = "signal_" + signal.Signals(received).name
-        summary.pop("land_commands", None)
-        summary.update(verdict="cancelled", exit_code=exitcodes.FAIL, signal_exit_code=128 + received,
-                       message="Cancelled: " + reason)
-        try:
-            report = _report(summary, directory)
-        except Exception:
-            report = _report(summary)
-        if log:
-            log.append("task.state", task_id, {"from": state, "to": "cancelled", "reason": reason})
-        return report
-    except _DoFailure as error:
-        summary.pop("land_commands", None)
-        summary.update(verdict="failed", exit_code=exitcodes.FAIL, message=str(error))
-        try:
-            report = _report(summary, directory)
-        except Exception as report_error:
-            return internal_error(report_error)
-        if log:
-            log.append("task.state", task_id, {"from": state, "to": "failed", "reason": "acceptance_failed"})
-        return report
-    except Exception as error:
-        return internal_error(error)
+                report = _report(summary)
+            if log:
+                log.append("task.state", task_id, {"from": state, "to": "cancelled", "reason": reason})
+            return report
+        except _DoFailure as error:
+            summary.pop("land_commands", None)
+            summary.update(verdict="failed", exit_code=exitcodes.FAIL, message=str(error))
+            try:
+                report = _report(summary, directory)
+            except Exception as report_error:
+                return internal_error(report_error)
+            if log:
+                log.append("task.state", task_id, {"from": state, "to": "failed", "reason": "acceptance_failed"})
+            return report
+        except Exception as error:
+            return internal_error(error)
+
+    try:
+        report = execute_with_reporting()
     finally:
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
-        if lock_info is not None:
-            try:
-                current = lock_path.stat()
-                if (current.st_dev, current.st_ino) == (lock_info.st_dev, lock_info.st_ino):
-                    lock_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                return internal_error(error)
+        cleanup_error = _release_lock(lock_path, lock_info)
+    # Only normal completion reaches this point; propagating exceptions take priority.
+    if cleanup_error is not None:
+        return internal_error(cleanup_error)
+    return report
