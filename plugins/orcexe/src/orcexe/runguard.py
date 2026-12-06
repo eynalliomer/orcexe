@@ -216,13 +216,21 @@ class Guard:
                 return False
             handle.seek(0)
             digest, offset, tail = hashlib.sha256(), 0, None
+            started = set()
             for line, record, line_digest in ledger._lines(handle):
                 end = offset + len(line)
                 if offset < size < end:
                     return False  # Appends must start at a record boundary.
-                if offset >= size and (record['task'] != self.sibling.task_id
-                        or record['data'].get('plan_id') != self.sibling.plan_id):
-                    return False
+                data = record['data']
+                sibling_record = (record['task'] == self.sibling.task_id
+                                  and data.get('plan_id') == self.sibling.plan_id)
+                if sibling_record and record['event'] == 'attempt.started':
+                    started.add(data['run_id'])
+                if offset >= size and not sibling_record:
+                    if not (record['event'] == 'attempt.ended'
+                            and record['task'] == self.sibling.task_id
+                            and 'plan_id' not in data and data.get('run_id') in started):
+                        return False
                 digest.update(line)
                 offset, tail = end, (record['seq'], line_digest)
             return ((offset, digest.hexdigest()) == after[0]

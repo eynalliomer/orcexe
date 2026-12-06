@@ -24,14 +24,109 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
+from tests.unit.test_gitutil import GitFixture
 from tests.unit.test_task import TaskFixture, plan_task
 from tests.unit.test_task_l1 import rubric
 from tests.unit._timing import roomy
 from tests.unit import test_planrun_pairing as pairing
 import unittest
-from orcexe import isolation, lease, ledger, planning, planrun, route, runguard, task, task_l1
+from orcexe import isolation, lease, ledger, planning, planrun, route, runguard, task, task_events, task_l1
 from orcexe.run import _minimal_result
 
+
+class SiblingAttemptEndTests(GitFixture):
+    PLAN = 'plan-sibling'
+
+    def setUp(self):
+        super().setUp()
+        self.seed()
+        patcher = mock.patch.dict(os.environ, self.env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        task_events.register(ledger)
+        self.log = ledger.Ledger(ledger.default_path(self.main))
+        self.log.append('plan.proposed', 'T1', dict(plan_id=self.PLAN))
+        self.runs = self.main / '.orcexe/runs'
+        self.own = self.runs / 'dispatch-own/attempt-1'
+        self.own.mkdir(parents=True)
+        self.sibling = runguard.Sibling('T2', self.PLAN,
+            self.runs / 'dispatch-sibling/task-2', 'refs/heads/orcexe/sibling')
+        self.guard = runguard.Guard(self.main, self.runs, self.log, sibling=self.sibling)
+
+    def start(self, run_id='sibling-run', task_id='T2', plan_id=PLAN):
+        self.log.append('attempt.started', task_id, dict(plan_id=plan_id, run_id=run_id,
+            attempt=1, contract_sha256='a' * 64, tool='codex', model='model', effort='high'))
+
+    def end(self, run_id='sibling-run', task_id='T2'):
+        self.log.append('attempt.ended', task_id, dict(run_id=run_id, status='completed',
+            exit_code=0, duration_ms=1,
+            usage=dict(input=None, cached_read=None, cache_write=None, output=None, reasoning=None),
+            warnings=[]))
+        record = list(self.log.records(event='attempt.ended'))[-1]
+        self.assertNotIn('plan_id', record['data'])
+
+    def reject(self, change):
+        with self.assertRaises(isolation.StateTampered) as raised:
+            self.guard.run(change, self.own)
+        self.assertEqual(raised.exception.tamper_detail, 'ledger: .orcexe/ledger.jsonl')
+        self.assertEqual(self.guard.tamper_detail, 'ledger: .orcexe/ledger.jsonl')
+        self.assertTrue(self.guard.tampered)
+        self.assertTrue((self.main / runguard.MARKER).is_file())
+        with self.assertRaises(isolation.StateTampered):
+            self.guard.check()
+
+    def test_end_matches_start_in_unchanged_prefix(self):
+        self.start()
+        self.guard.run(self.end, self.own)
+        self.guard.check()
+        self.assertFalse((self.main / runguard.MARKER).exists())
+        self.assertTrue(self.log.verify_head()['ok'])
+
+    def test_end_matches_earlier_start_in_same_append_window(self):
+        def change():
+            self.start()
+            self.end()
+        self.guard.run(change, self.own)
+        self.guard.check()
+        self.assertFalse((self.main / runguard.MARKER).exists())
+        self.assertTrue(self.log.verify_head()['ok'])
+
+    def test_end_with_unknown_run_is_rejected(self):
+        self.start(run_id='another-run')
+        self.reject(self.end)
+
+    def test_end_matching_start_under_another_plan_is_rejected(self):
+        self.start(plan_id='other-plan')
+        self.reject(self.end)
+
+    def test_end_matching_start_of_another_task_is_rejected(self):
+        self.start(task_id='T3')
+        self.reject(self.end)
+
+    def test_non_sibling_end_is_rejected_even_with_matching_start(self):
+        self.start(task_id='T1')
+        self.reject(lambda: self.end(task_id='T1'))
+
+    def test_end_cannot_match_a_later_start(self):
+        def change():
+            self.end()
+            self.start()
+        self.reject(change)
+
+    def test_other_events_without_plan_are_still_rejected(self):
+        self.start()
+        def change():
+            self.end()
+            self.log.append('task.state', 'T2',
+                {'from': 'running', 'to': 'accepted', 'reason': 'done'})
+        self.reject(change)
+
+    def test_other_events_with_another_plan_are_still_rejected(self):
+        self.start()
+        def change():
+            self.end()
+            self.log.append('plan.proposed', 'T2', dict(plan_id='other-plan'))
+        self.reject(change)
 
 
 _ORIGINAL_SIBLING_APPENDS = runguard.Guard._sibling_appends
