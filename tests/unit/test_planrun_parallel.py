@@ -33,6 +33,31 @@ from orcexe import isolation, lease, ledger, planning, planrun, route, runguard,
 from orcexe.run import _minimal_result
 
 
+
+_ORIGINAL_SIBLING_APPENDS = runguard.Guard._sibling_appends
+
+
+def _spy_sibling_appends(path):
+    """Record (event, task, plan suffix, offset) of ledger lines when the sibling rule fails."""
+    def spy(guard, before, after):
+        verdict = _ORIGINAL_SIBLING_APPENDS(guard, before, after)
+        if not verdict:
+            lines, offset = [], 0
+            try:
+                with open(guard.log.path, 'rb') as handle:
+                    for line, record, _ in ledger._lines(handle):
+                        lines.append((offset, record['seq'], record['event'], record['task'],
+                                      str(record['data'].get('plan_id', '-'))[-6:]))
+                        offset += len(line)
+            except Exception as error:
+                lines.append(repr(error))
+            entry = dict(pid=os.getpid(), sibling=guard.sibling.task_id, before=before[0], after=after[0],
+                         head_before=before[1], head_after=after[1], tail=lines[-10:])
+            with open(path, 'a') as handle:
+                handle.write(json.dumps(entry, default=str) + '\n')
+        return verdict
+    return spy
+
 class ParallelRunTests(TaskFixture):
     def setUp(self):
         super().setUp()
@@ -184,8 +209,15 @@ class ParallelRunTests(TaskFixture):
             stack.enter_context(mock.patch.object(planrun, '_sibling_guard', side_effect=guard))
             stack.enter_context(mock.patch.object(context, 'Process', side_effect=process))
             stack.enter_context(mock.patch.object(planrun.multiprocessing, 'get_context', return_value=context))
-            return planrun.run_plan(self.saved['plan_id'], self.main, parallel=True,
+            diag = self.trace / 'sibling-diag.jsonl'
+            stack.enter_context(mock.patch.object(runguard.Guard, '_sibling_appends',
+                autospec=True, side_effect=_spy_sibling_appends(diag)))
+            outcome = planrun.run_plan(self.saved['plan_id'], self.main, parallel=True,
                 _load_probe=dict(loadavg=lambda: (99, 99, 0)), **options)
+            if outcome[0].get('reason') == 'state_tampered' and diag.exists():
+                # CI-only race diagnosis: name the records that broke the sibling-append rule.
+                outcome[0]['_sibling_diag'] = diag.read_text()[-4000:]
+            return outcome
 
     def assert_clean(self):
         self.assertTrue(self.children)
