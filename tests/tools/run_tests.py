@@ -11,12 +11,43 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / 'tests/.durations.json'
+
+# Worker process groups still running. Each worker gets its own session, so a
+# caller that stops this runner's group (the orcexe gate on timeout) would
+# otherwise leave every running worker orphaned and loading the machine.
+_LIVE = set()
+_LIVE_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+
+def _kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _stop_workers(signum, frame):
+    _STOPPING.set()
+    with _LIVE_LOCK:
+        pids = list(_LIVE)
+    for pid in pids:
+        _kill_group(pid)
+    os._exit(128 + signum)
+
+
+def _install_stop_handlers():
+    if os.name == 'nt' or threading.current_thread() is not threading.main_thread():
+        return
+    for name in ('SIGTERM', 'SIGHUP', 'SIGINT'):
+        signal.signal(getattr(signal, name), _stop_workers)
 
 
 class Discovery(unittest.TestLoader):
@@ -73,6 +104,11 @@ def run_module(module, top, timeout, directory):
                 cwd=top, env=environment, stdin=subprocess.DEVNULL,
                 stdout=output, stderr=subprocess.STDOUT,
                 **({'start_new_session': True} if os.name != 'nt' else {}))
+            if os.name != 'nt':
+                with _LIVE_LOCK:
+                    _LIVE.add(process.pid)
+                if _STOPPING.is_set():
+                    _kill_group(process.pid)
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -87,6 +123,8 @@ def run_module(module, top, timeout, directory):
                 elif process.poll() is None:
                     process.kill()
                 process.wait()
+                with _LIVE_LOCK:
+                    _LIVE.discard(process.pid)
             output.seek(0)
             captured = output.read()
         try:
@@ -121,6 +159,7 @@ def main(argv=None):
     top = str(Path(args.top_level_directory).resolve())
     if args.worker:
         return worker(args.worker, args.result, top)
+    _install_stop_handlers()
     try:
         scale = float(os.environ.get('ORCEXE_TEST_TIME_SCALE', '1'))
     except ValueError:

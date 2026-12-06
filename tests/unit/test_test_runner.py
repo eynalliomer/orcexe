@@ -156,6 +156,41 @@ class Tests(unittest.TestCase):
                         self.assertNotIn(reason, summary)
                         self.assertNotIn('{}.Tests.{}'.format(name, method), summary)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX process groups')
+    def test_stopping_the_runner_stops_running_workers(self):
+        import signal, subprocess, sys, time
+        marker = self.directory / 'worker.pid'
+        self.module('test_hold', (
+            'import os, threading, unittest\n'
+            'class Hold(unittest.TestCase):\n'
+            '    def test_hold(self):\n'
+            '        open({!r}, "w").write(str(os.getpid()))\n'
+            '        threading.Event().wait()\n').format(str(marker)))
+        script = Path(runner.__file__).resolve()
+        process = subprocess.Popen(
+            [sys.executable, '-B', str(script), '-j', '1', '--timeout', '120',
+             '-s', str(self.directory), '-t', str(self.directory), '-p', 'test_hold.py'],
+            cwd=str(self.directory), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        end = time.monotonic() + 60
+        while not (marker.exists() and marker.read_text()) and time.monotonic() < end:
+            time.sleep(.05)
+        worker = int(marker.read_text())
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=30)
+        end = time.monotonic() + 10
+        alive = True
+        while alive and time.monotonic() < end:
+            try:
+                os.kill(worker, 0)
+                time.sleep(.05)
+            except ProcessLookupError:
+                alive = False
+        if alive:
+            os.kill(worker, signal.SIGKILL)
+        self.assertFalse(alive, 'worker survived the runner being stopped')
+
     def test_crash_and_timeout_fail_without_results(self):
         crash = self.module('crash', 'import os; os._exit(7)\n')
         record = self.run_module(crash)
