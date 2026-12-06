@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T111 — CI stability: no return in finally; parallel-run snapshot race.
+
+- `do` lock cleanup no longer returns from a `finally` block (newer Python warned on stderr); a test compiles every source module with SyntaxWarning as an error.
+- Parallel plan runs retry the executor snapshot when a sibling replaces files inside its own run directory during the walk.
+
 ### T110 — Local smoke driver (v0.5 slice 0.5c).
 
 - `python3 tests/tools/smoke.py [--keep] [--json]` installs the plugin into a temporary HOME, runs `doctor`, runs one fast `do` task with the shipped fake tools and uninstalls; each step reports PASS, FAIL or NOT_SEEN.
