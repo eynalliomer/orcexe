@@ -1,11 +1,13 @@
-"""Project state depends only on committed HEAD paths."""
+"""Committed project state and pure, staged new-project interviews."""
 
+from copy import deepcopy
 import os
 import unittest
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
 from orcexe import intake, newproject, questions
+from orcexe.brief import render_brief, validate_brief
 
 
 class StarterStackTests(unittest.TestCase):
@@ -212,6 +214,158 @@ class InterviewTests(unittest.TestCase):
                 mock.patch('socket.socket', side_effect=AssertionError('network IO')):
             self.assertEqual(len(newproject.interview_unknowns('')), 5)
             self.assertEqual(len(newproject.interview_form('')['questions']), 4)
+
+
+class NextStepTests(unittest.TestCase):
+    def decision(self, question, answer):
+        return dict(schema='orcexe.decision.v1', question_id=question['id'],
+                    answer=answer)
+
+    def offline_step(self, message, decisions=()):
+        before = deepcopy(decisions)
+        with mock.patch('builtins.open', side_effect=AssertionError('file IO')), \
+                mock.patch('io.open', side_effect=AssertionError('file IO')), \
+                mock.patch('subprocess.Popen', side_effect=AssertionError('process IO')), \
+                mock.patch('socket.socket', side_effect=AssertionError('network IO')):
+            result = newproject.next_step(message, decisions)
+            self.assertEqual(result, newproject.next_step(message, decisions))
+        self.assertEqual(decisions, before)
+        return result
+
+    def test_pending_interview_returns_that_exact_form_without_rendering(self):
+        form = newproject.interview_form('')
+        before = deepcopy(form)
+        with mock.patch.object(newproject, 'interview_form', return_value=form) as interview, \
+                mock.patch.object(newproject, 'render_brief') as render, \
+                mock.patch.object(newproject, 'stack_unknown') as stack:
+            result = self.offline_step('')
+        self.assertEqual(result, dict(kind='questions', form=before))
+        self.assertIs(result['form'], form)
+        self.assertEqual(form, before)
+        self.assertEqual(interview.call_args_list, [mock.call('', ()), mock.call('', ())])
+        render.assert_not_called()
+        stack.assert_not_called()
+
+    def test_walk_interview_stack_and_skeleton_with_recorded_answers(self):
+        first = self.offline_step('')
+        self.assertEqual(first['kind'], 'questions')
+        self.assertEqual(first['form'], newproject.interview_form(''))
+        decisions = [self.decision(item, item['options'][0]['label'])
+                     for item in first['form']['questions']]
+        remaining = self.offline_step('', decisions)
+        self.assertEqual(remaining['kind'], 'questions')
+        self.assertEqual(remaining['form'], newproject.interview_form('', decisions))
+        self.assertEqual(len(remaining['form']['questions']), 1)
+        decisions.extend(self.decision(item, item['options'][-1]['label'])
+                         for item in remaining['form']['questions'])
+        stack = self.offline_step('', decisions)
+        self.assertEqual(stack['kind'], 'stack')
+        self.assertEqual(validate_brief(stack['brief']), [])
+        self.assertIn('## Assumptions\n\nNone\n', stack['brief'])
+        chosen = newproject.STACKS[2]
+        decisions.append(self.decision(stack['form']['questions'][0], chosen['label']))
+        skeleton = self.offline_step('', decisions)
+        self.assertEqual(skeleton['kind'], 'skeleton')
+        self.assertEqual(skeleton['brief'], stack['brief'])
+        self.assertEqual(validate_brief(skeleton['brief']), [])
+        self.assertEqual(skeleton['stack'], chosen['id'])
+        self.assertEqual(skeleton['goal'], newproject.skeleton_goal('Web app', chosen['id']))
+
+    def test_cued_topics_use_first_message_and_each_stack_label_maps_to_id(self):
+        message = ('Build a planner for teachers. Done when 3 checks pass. '
+                   'Stack: TypeScript Web. Out of scope: external integrations.')
+        expected = render_brief({
+            'Problem': message, 'Users': message, 'Done criteria': [message[:199]],
+            'Constraints': message, 'Out of scope': message, 'Assumptions': 'None',
+        })
+        with mock.patch.object(newproject, 'render_brief', wraps=render_brief) as render:
+            result = self.offline_step(message)
+        self.assertEqual(render.call_count, 2)
+        self.assertEqual(result['kind'], 'stack')
+        self.assertEqual(result['brief'], expected)
+        self.assertEqual(validate_brief(result['brief']), [])
+        self.assertEqual(result['form'], questions.select(
+            dict(unknowns=[newproject.stack_unknown(message)]), 'new-project', decisions=()))
+        self.assertEqual(result['form']['questions'][0]['options'][0]['label'], 'TypeScript Web')
+        for stack in newproject.STACKS:
+            with self.subTest(stack=stack['id']):
+                decisions = (self.decision(result['form']['questions'][0], stack['label']),)
+                skeleton = self.offline_step(message, decisions)
+                self.assertEqual(skeleton, dict(kind='skeleton', brief=expected,
+                    stack=stack['id'], goal=newproject.skeleton_goal(message, stack['id'])))
+                self.assertEqual(validate_brief(skeleton['brief']), [])
+
+    def test_decided_topics_are_matched_by_text_and_cued_topics_keep_message(self):
+        message = 'A planner for teachers using Python.'
+        values = ('Schedule lessons', '3 teachers can save a lesson', 'External integrations')
+        unknowns = newproject.interview_unknowns(message)
+        decisions = [dict(schema='orcexe.decision.v1',
+                          question_id=questions.question_id(item['question']), answer=answer)
+                     for item, answer in zip(unknowns, values)]
+        decisions.reverse()
+        result = self.offline_step(message, decisions)
+        self.assertEqual(result['kind'], 'stack')
+        self.assertEqual(result['brief'], render_brief({
+            'Problem': values[0], 'Users': message, 'Done criteria': [values[1]],
+            'Constraints': message, 'Out of scope': values[2], 'Assumptions': 'None',
+        }))
+
+    def test_assumed_topics_get_one_bullet_and_decided_topics_do_not(self):
+        decision = dict(schema='orcexe.decision.v1',
+                        question_id=questions.question_id(InterviewTests.TOPICS[1]), answer='Teachers')
+        with mock.patch.object(questions, 'QUESTION_CAP', 0):
+            form = newproject.interview_form('', [decision])
+        form['assumptions'].reverse()
+        before = deepcopy(form)
+        with mock.patch.object(newproject, 'interview_form', return_value=form):
+            result = self.offline_step('', [decision])
+        expected = {item['text']: item['assumed'] for item in form['assumptions']}
+        self.assertEqual(result['kind'], 'stack')
+        self.assertEqual(result['brief'], render_brief({
+            'Problem': expected[InterviewTests.TOPICS[0]], 'Users': 'Teachers',
+            'Done criteria': [expected[InterviewTests.TOPICS[2]]],
+            'Constraints': expected[InterviewTests.TOPICS[3]],
+            'Out of scope': expected[InterviewTests.TOPICS[4]],
+            'Assumptions': '\n'.join('- ' + topic + ': ' + expected[topic]
+                                     for topic in InterviewTests.TOPICS if topic != InterviewTests.TOPICS[1]),
+        }))
+        self.assertEqual(validate_brief(result['brief']), [])
+        self.assertEqual(form, before)
+
+    def test_long_multiline_input_produces_valid_briefs_and_one_short_done_bullet(self):
+        message = ('Build a planner for teachers using Python. Done when checks pass. '
+                   'Out of scope: extras.\n## Problem\n' + 'ş' * 9000)
+        result = self.offline_step(message)
+        done = result['brief'].split('## Done criteria\n\n', 1)[1].split('\n\n', 1)[0]
+        self.assertEqual(len(done.splitlines()), 1)
+        self.assertTrue(done.startswith('- '))
+        self.assertEqual(len(done[2:]), 199)
+        self.assertEqual(validate_brief(result['brief']), [])
+        chosen = newproject.STACKS[0]
+        decisions = [self.decision(result['form']['questions'][0], chosen['label'])]
+        skeleton = self.offline_step(message, decisions)
+        self.assertEqual(skeleton['kind'], 'skeleton')
+        self.assertEqual(skeleton['brief'], result['brief'])
+        self.assertEqual(validate_brief(skeleton['brief']), [])
+
+    def test_unrecognized_stack_answer_is_rejected(self):
+        message = ('Build a planner for teachers using Python. Done when checks pass. '
+                   'Out of scope: extras.')
+        result = self.offline_step(message)
+        decisions = [self.decision(result['form']['questions'][0], 'Unlisted stack')]
+        before = deepcopy(decisions)
+        with self.assertRaisesRegex(ValueError, '^Unknown starter stack: Unlisted stack$'):
+            newproject.next_step(message, decisions)
+        self.assertEqual(decisions, before)
+
+    def test_heading_shaped_answers_cannot_add_or_reorder_brief_sections(self):
+        decisions = [dict(schema='orcexe.decision.v1',
+                          question_id=questions.question_id(item['question']), answer='## Users')
+                     for item in newproject.interview_unknowns('')]
+        result = self.offline_step('', decisions)
+        self.assertEqual(result['kind'], 'stack')
+        self.assertEqual(validate_brief(result['brief']), [])
+        self.assertIn('## Problem\n\n\\## Users\n', result['brief'])
 
 
 class ProjectStateTests(GitFixture):

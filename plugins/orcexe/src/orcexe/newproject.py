@@ -1,4 +1,4 @@
-"""Classify committed project paths and build offline N1 interview forms."""
+"""Classify committed project paths and build offline new-project steps."""
 
 from fnmatch import fnmatchcase
 import os
@@ -6,6 +6,7 @@ import re
 import time
 
 from orcexe import intake, questions
+from orcexe.brief import render_brief
 
 
 _SCAFFOLDING = ('README*', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig')
@@ -94,6 +95,59 @@ def interview_form(first_message, decisions=()):
     """Use the existing selector's cap, decisions, and deterministic form ID."""
     return questions.select(dict(unknowns=interview_unknowns(first_message)),
                             'new-project', decisions=decisions)
+
+
+def next_step(first_message, decisions=()):
+    """Return the next pure, deterministic new-project step.
+
+    Questions carry the interview form; stack carries a form and brief;
+    skeleton carries the brief, stack id in ``stack``, and skeleton ``goal``.
+    No files are created and no skeleton commands are executed.
+    """
+    form = interview_form(first_message, decisions)
+    if form['questions']:
+        return dict(kind='questions', form=form)
+
+    # Match selector assumptions by topic text, never by their sorted position.
+    # One-line, bounded answers cannot inject headings or exceed the brief cap,
+    # even when all five topics also need an assumption bullet.
+    def answer_text(value):
+        value = ' '.join(value.split())[:800]
+        return '\\' + value if value.startswith('#') else value
+
+    message = answer_text(first_message)
+    answers = {topic: message for _, topic, _ in _INTERVIEW_TOPICS}
+    assumed = {item['text']: item for item in form['assumptions']}
+    assumptions = []
+    for unknown in interview_unknowns(first_message):
+        topic = unknown['question']
+        item = assumed[topic]
+        answers[topic] = answer_text(item['assumed'])
+        if item['reason'] != 'decided':
+            assumptions.append('- ' + topic + ': ' + answers[topic])
+    problem, users, done, constraints, exclusions = (
+        answers[topic] for _, topic, _ in _INTERVIEW_TOPICS)
+    problem = problem or message
+    brief = render_brief({
+        'Problem': problem,
+        'Users': users,
+        'Done criteria': [done[:199]],
+        'Constraints': constraints,
+        'Out of scope': exclusions,
+        'Assumptions': '\n'.join(assumptions) or 'None',
+    })
+    stack_form = questions.select(dict(unknowns=[stack_unknown(constraints)]),
+                                  'new-project', decisions=decisions)
+    chosen = next((item for item in stack_form['assumptions']
+                   if item['reason'] == 'decided'), None)
+    if chosen is None:
+        return dict(kind='stack', form=stack_form, brief=brief)
+    label = chosen['assumed']
+    stack = next((item['id'] for item in STACKS if item['label'] == label), None)
+    if stack is None:
+        raise ValueError('Unknown starter stack: ' + label)
+    return dict(kind='skeleton', brief=brief, stack=stack,
+                goal=skeleton_goal(problem, stack))
 
 
 def project_state(repo):
