@@ -1,5 +1,15 @@
 ## Unreleased
 
+### T113 — Cursor host and `orcexe host install` (v0.5 slice 0.5d).
+
+- New cursor host declaration, detected from Cursor agent environment markers; the innermost-host-wins rule and Claude Code / Codex detection are unchanged. `orcexe doctor` passes in a Cursor session.
+- `orcexe host install|uninstall [--scope user|project] [--repo PATH] [--dry-run] [--json]` writes the orcexe skill to `.agents/skills/orcexe/SKILL.md` for Codex and Cursor, pointing at this checkout's launcher. It refuses to overwrite a foreign skill or to duplicate the Claude plugin copy in the same scope; uninstall removes only files carrying orcexe's marker.
+
+### T112 — Clearer tamper reports; parallel siblings no longer trip the run guard.
+
+- A run stopped for state tampering now carries the reason (`tamper_detail`) in its result and as a `plan.tampered` ledger event.
+- The run guard accepts an `attempt.ended` event appended by a sibling task in a parallel plan run, which CI had reported as tampering.
+
 ### T111 — CI stability: no return in finally; parallel-run snapshot race.
 
 - `do` lock cleanup no longer returns from a `finally` block (newer Python warned on stderr); a test compiles every source module with SyntaxWarning as an error.
