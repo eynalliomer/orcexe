@@ -2,7 +2,10 @@
 
 from fnmatch import fnmatchcase
 import os
+from pathlib import Path
 import re
+import subprocess
+import tempfile
 import time
 
 from orcexe import intake, questions
@@ -171,3 +174,72 @@ def project_state(repo):
         if '/' in name or not any(fnmatchcase(name, pattern) for pattern in _SCAFFOLDING):
             return 'existing'
     return 'new'
+
+
+def _user_git(repo, *args, index=None, identity=None, allow_failure=False):
+    """Use user identity config without inheriting unrelated Git overrides."""
+    allowed = {'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'XDG_CONFIG_HOME',
+               'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_AUTHOR_NAME',
+               'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'}
+    env = {setting: value for setting, value in os.environ.items()
+           if setting in allowed or setting.startswith('LC_')}
+    if index is not None:
+        env['GIT_INDEX_FILE'] = str(index)
+    if identity is not None:
+        env.update(identity)
+    argv = ['git', '-c', 'core.hooksPath=' + os.devnull,
+            '-c', 'core.fsmonitor=false', '-c', 'user.useConfigOnly=true',
+            '-c', 'commit.gpgSign=false']
+    try:
+        result = subprocess.run(argv + list(args), cwd=str(repo), env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise intake.IntakeError('Incomplete Git operation: ' + args[0]) from error
+    if (result.returncode and not allow_failure or
+            len(result.stdout) > 16 * 1024 * 1024 or len(result.stderr) > 16 * 1024 * 1024):
+        raise intake.IntakeError('Incomplete Git operation: ' + args[0])
+    return result.returncode, result.stdout
+
+
+def ensure_initial_commit(repo):
+    """Create an empty root commit on unborn HEAD, leaving the index untouched.
+
+    Return the new commit id, or None when HEAD already resolves. Missing or
+    invalid user identity raises IntakeError before a commit is attempted.
+    """
+    deadline = time.monotonic() + 5
+    repo = intake.repository_root(repo, deadline)
+    code, _ = intake._git(repo, 'rev-parse', '--verify', 'HEAD',
+                          deadline=deadline, allow_failure=True)
+    if not code:
+        return None
+
+    def config(setting):
+        code, value = _user_git(repo, 'config', '--get', setting, allow_failure=True)
+        if code == 1:
+            return None
+        if code:
+            raise intake.IntakeError('Cannot resolve Git identity: ' + setting)
+        return value.decode('utf-8').rstrip('\n')
+
+    user = {field: config('user.' + field) for field in ('name', 'email')}
+    identity = {}
+    for role in ('author', 'committer'):
+        for field in ('name', 'email'):
+            setting = 'GIT_' + role.upper() + '_' + field.upper()
+            if setting in os.environ:
+                value = os.environ[setting]
+            else:
+                value = config(role + '.' + field)
+                if value is None:
+                    value = user[field]
+            if value is None or not value.strip() or any(c in value for c in '\n\r\0'):
+                raise intake.IntakeError('Missing or invalid Git identity: user.' + field)
+            identity[setting] = value
+
+    with tempfile.TemporaryDirectory(prefix='orcexe-initial-') as scratch:
+        _user_git(repo, 'commit', '--quiet', '--allow-empty', '--no-verify',
+                  '-m', 'orcexe: initial commit', index=Path(scratch) / 'index',
+                  identity=identity)
+    _, commit = _user_git(repo, 'rev-parse', '--verify', 'HEAD')
+    return commit.decode('ascii').strip()

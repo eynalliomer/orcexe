@@ -27,6 +27,7 @@ from orcexe.manifest import GLOBAL_FORBIDDEN_ARGV
 # Every layer entry is intentional. Discovery below rejects a new function or
 # module even when it happens to reuse an already tested low-level helper.
 SPAWN_SITES = {
+    'newproject': {'_user_git'},
     'intake': {'_git'}, 'isolation': {'_probe', 'run'}, 'ledger': {'_git'},
     'task': {'_execute_attempt', '_judge_attempt'}, 'run': {'run_command'}, 'planning': {'_plan_command'}, 'planrun': {'run_plan', '_run_pair'}, 'task_l1': {'evaluate'},
     'risky': {'audit'},
