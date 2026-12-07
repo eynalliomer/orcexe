@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
-from orcexe import intake, questions
-from orcexe.brief import render_brief
+from orcexe import exitcodes, fsio, gitutil, intake, mapping, questions
+from orcexe.brief import render_brief, validate_brief
 
 
 _SCAFFOLDING = ('README*', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig')
@@ -151,6 +152,47 @@ def next_step(first_message, decisions=()):
         raise ValueError('Unknown starter stack: ' + label)
     return dict(kind='skeleton', brief=brief, stack=stack,
                 goal=skeleton_goal(problem, stack))
+
+
+def plan_new_project(repo, goal, out=sys.stdout, err=sys.stderr) -> int:
+    """Publish the next offline interview form or a validated skeleton brief."""
+    from orcexe import planning
+
+    try:
+        repo, directory, head = mapping.repository_context(repo)
+        decisions = [d for d in questions.read_decisions(directory)
+                     if d.get('schema') == 'orcexe.decision.v1'
+                     and d.get('kind') not in planning.DECISION_KINDS + (planning.CONTRACT_KIND,)]
+        step = next_step(goal, decisions)
+        if step['kind'] in ('questions', 'stack'):
+            form = dict(step['form'], head=head)
+            form['form_id'] = questions.form_hash(form)
+            fsio.require_main_orcexe(repo)
+            fsio.atomic_write_json(directory / 'form.json', form, mode=0o600)
+            print(questions.render(form), file=out)
+            print('not_seen: questions_pending', file=err)
+            return planning.EXIT_REASONS['questions_pending']
+
+        if validate_brief(step['brief']):
+            raise ValueError('internal_error')
+        fsio.require_main_orcexe(repo)
+        fsio.atomic_write_text(directory / 'brief.md', step['brief'], mode=0o600)
+        print('Stack: ' + step['stack'], file=out)
+        print(step['goal'], file=out)
+        # Keep the suggested command safe to paste into a shell, including the
+        # backticks in skeleton_goal's lint and test commands.
+        quoted_goal = step['goal'].replace('\\', '\\\\').replace('"', '\\"')
+        quoted_goal = quoted_goal.replace('$', '\\$').replace('`', '\\`')
+        print('orcexe plan --goal "' + quoted_goal + '"', file=out)
+        return exitcodes.OK
+    except fsio.OrcexeDirError:
+        reason = 'orcexe_invalid'
+    except OSError:
+        reason = 'write_failed'
+    except (ValueError, intake.IntakeError, gitutil.GitError) as error:
+        reason = str(error) if str(error) in planning.EXIT_REASONS else 'internal_error'
+    print('not_seen: ' + reason, file=err)
+    return planning.EXIT_REASONS[reason]
 
 
 def project_state(repo):
