@@ -88,8 +88,10 @@ _GETPASS = re.compile(r'(?:getpass\.)?getpass\([^\r\n]*\)')
 # This keeps whitespace runs from being repartitioned during backtracking.
 _SIMPLE_CALL = re.compile(
     r'(?P<call>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\([ \t]*'
-    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*,[ \t]*)*'
-    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[ \t]*)?'
+    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*'
+    r'''(?:\[[ \t]*(?P<arg_quote>['"])[A-Za-z0-9_]{1,40}(?P=arg_quote)[ \t]*\])*[ \t]*,[ \t]*)*'''
+    r'(?:(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*'
+    r'''(?:\[[ \t]*(?P<last_quote>['"])[A-Za-z0-9_]{1,40}(?P=last_quote)[ \t]*\])*[ \t]*)?'''
     r'\))[ \t]*(?:(?:#|//)[^\r\n]*)?(?:\r[ \t\r]*)?\Z')
 
 
@@ -424,7 +426,8 @@ def _assignments(text):
             start, end = block or _authorization_span(text, start, header)
             kind = 'authorization'
         else:
-            if (classification == 'strong' and header.group('sep') == '='
+            call = None
+            if (header.group('sep') == '='
                     and header.start('sep') > header.end('name')
                     and header.end() > header.end('sep')
                     and start < len(text)
@@ -445,14 +448,15 @@ def _assignments(text):
             else:
                 block = _yaml_block(text, start, indent) if header.group('sep') == ':' and start >= flat_until else None
                 multiword = 'password' in parts or 'passphrase' in parts
-                start, end = block or _value_span(text, start, multiword)
+                # Refused calls must not leave their quoted arguments behind.
+                start, end = block or ((start, call.end('call')) if call else _value_span(text, start, multiword))
             kind = 'assignment'
         consumed = max(consumed, end)
         value = text[start:end]
         quoted = text[header.end():header.end() + 1] in ('"', "'", '`')
         # These are explicit source/output syntaxes, not generic references.
         if not auth and not quoted and not block:
-            if _TYPE.fullmatch(value) or _GETPASS.fullmatch(value):
+            if _TYPE.fullmatch(value) or (call is None and _GETPASS.fullmatch(value)):
                 continue
             if classification == 'weak' and name.lower() == 'pass' and value.startswith('Test'):
                 continue
