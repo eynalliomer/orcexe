@@ -376,7 +376,12 @@ def _assignments(text):
                 line_end = len(text) + 1
             indent_end = re.compile(r'[ \t]*').match(text, line_start).end()
             indent = indent_end - line_start
+            declaration = re.compile(r'(?:class|def)[ \t]+').match(text, indent_end)
         name = header.group('name')
+        # Python declaration headers do not introduce YAML-style value blocks.
+        if (not header.group('quote') and header.group('sep') == ':'
+                and declaration is not None and declaration.end() == header.start()):
+            continue
         # Exact unquoted query assignments are owned by _QUERY. Keeping this
         # path single-owner avoids re-parsing each value in every escape view.
         if (header.start() > 0 and text[header.start() - 1] in '?&#;'
