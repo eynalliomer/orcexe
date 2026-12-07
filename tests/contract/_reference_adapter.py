@@ -60,6 +60,9 @@ def expected_outcome(adapter, scenario, request):
               "quota-unconfirmed": "failed", "no-final": "failed", "stall": "stalled"}.get(scenario, "completed")
     warnings = {"no-final": ["final_event_missing"], "commit": ["head_changed"],
                 "empty-write": ["empty_diff"]}.get(scenario, [])
+    if adapter == "reference" and scenario == "big-line":
+        # The shared runner cuts any stdout line at the 1 MiB cap for every adapter.
+        warnings = ["output_capped"]
     if scenario == "background-child" and sys.platform != "win32":
         warnings = ["pipes_held"]
     if adapter == "claude-code":
