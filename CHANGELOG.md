@@ -1,5 +1,9 @@
 ## Unreleased
 
+### T117 — New projects start with the interview (v0.5 slice 0.5f, part 3).
+
+- `orcexe plan --goal` on a new project (no commits, or only README/LICENSE/.gitignore-style files) now asks the new-project interview through the usual `orcexe answer` form instead of looking for a project map. When every topic and the starter stack are decided, it writes `.orcexe/brief.md` and prints the walking-skeleton goal to plan next. Existing projects are unchanged.
+
 ### T116 — Empty repositories get an initial commit (v0.5 slice 0.5f, part 2).
 
 - `orcexe plan --goal` on a repository with no commits first creates one empty commit ("orcexe: initial commit") with the user's own Git identity, then continues the normal question flow. Working-tree files stay untracked. A missing Git identity is reported by name and nothing is committed (decision 035).
