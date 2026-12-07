@@ -172,6 +172,9 @@ class InitialCommitTests(unittest.TestCase):
     def test_non_repository_is_rejected_by_intake_before_user_git(self):
         plain = self.root / 'plain'
         plain.mkdir()
+        # The test runner may place temp dirs inside a checkout; a dangling
+        # gitfile stops Git discovery here, so 'plain' is never a repository.
+        (plain / '.git').write_text('gitdir: ' + str(self.root / 'absent') + '\n', encoding='utf-8')
         for path in (plain, self.root / 'missing', self.global_config):
             with self.subTest(path=path), \
                     mock.patch.object(intake, 'repository_root', wraps=intake.repository_root) as root, \
