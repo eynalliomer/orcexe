@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T115 — New-project building blocks (v0.5 slice 0.5f, part 1); redactor false positives.
+
+- New `newproject` helpers: project state detection, interview questions, stack choice, skeleton goal and `next_step`. `brief.validate_brief` and `brief.render_brief`. Not yet wired into the CLI.
+- The redactor no longer treats Python `class`/`def` headers as assignments, and leaves plain calls with short quoted subscript arguments unchanged for both weak and strong names (for example `session = Session(kwargs['repo_path'])`). Secret-like values are still fully redacted, with no partial tail.
+
 ### T114 — Install guide (v0.5 slice 0.5e); test runner no longer orphans workers.
 
 - New `docs/install.md`: install and removal for Claude Code, Codex and Cursor, cleanup with `orcexe clean`, and platform status (macOS and Linux supported, Windows experimental).
