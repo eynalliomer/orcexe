@@ -406,6 +406,18 @@ def main(argv=None):
         if args.run is not None:
             from orcexe.planrun import run_command
             return run_command(args)
+        if args.goal is not None:
+            from orcexe import intake, newproject
+            try:
+                commit = newproject.ensure_initial_commit(Path(args.repo) if args.repo else Path.cwd())
+            except intake.IntakeError as error:
+                if str(error) != "not_a_repository":
+                    print(error, file=sys.stderr)
+                    return exitcodes.FAIL
+            else:
+                if commit is not None:
+                    print("orcexe: created initial commit " + commit[:7]
+                          + " (repository had no commits)", file=sys.stderr)
         from orcexe.planning import plan_command
         return plan_command(args)
 

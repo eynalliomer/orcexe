@@ -1,13 +1,19 @@
 """Initial commits use real Git in isolated repositories and user homes."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from orcexe import intake, newproject
+from tests.unit.test_gitutil import GitFixture
+from tests.unit import test_mapping, test_planning, test_questions
+from orcexe import cli, exitcodes, intake, newproject, planning, planrun
 
 
 class InitialCommitTests(unittest.TestCase):
@@ -235,6 +241,131 @@ class InitialCommitTests(unittest.TestCase):
         self.git('config', 'gpg.program', str(self.root / 'missing-signer'))
         self.assertIsNotNone(newproject.ensure_initial_commit(self.repo))
         self.assertFalse(marker.exists())
+
+
+class PlanInitialCommitTests(GitFixture):
+    invoke = test_planning.PlanCLI.invoke
+    model_calls = test_planning.PlanCLI.model_calls
+    write_map = test_planning.PlanCLI.write_map
+
+    def setUp(self):
+        super().setUp()
+        self.git_run(self.main, 'config', '--unset', 'user.name')
+        self.git_run(self.main, 'config', '--unset', 'user.email')
+        self.global_config = self.directory / 'gitconfig'
+        self.global_config.write_text('[user]\nname = ' + 'Initial' + ' Tester\nemail = '
+                                      + 'tester' + chr(64) + 'example.invalid\n')
+        self.env['GIT_CONFIG_GLOBAL'] = str(self.global_config)
+        self.env['ORCEXE_STATE_DIR'] = str(self.home / 'state')
+        self.state = self.main / '.orcexe'
+        self.final = self.directory / 'final-input'
+        self.calls = self.directory / 'calls.jsonl'
+        self.final.write_text(json.dumps(test_planning.manager()))
+        for tool, executable in (('claude-code', 'claude'), ('codex', 'codex'), ('cursor', 'agent')):
+            wrapper = self.directory / ('fake-' + executable)
+            settings = dict(ORCEXE_FAKE_FINAL_TEXT_FILE=str(self.final), ORCEXE_FAKE_CALLS=str(self.calls))
+            wrapper.write_text('#!' + sys.executable + '\nimport os,sys,runpy\n'
+                               'from pathlib import Path\nos.environ.update(' + repr(settings) + ')\n'
+                               'if "exec" in sys.argv or "-p" in sys.argv:\n'
+                               '    assert (Path.cwd()/"README.md").read_text() == "Example\\n"\n'
+                               '    assert not (Path.cwd()/".orcexe").exists()\n'
+                               'sys.path.insert(0, ' + repr(str(test_mapping.FAKES)) + ')\n'
+                               'runpy.run_path(' + repr(str(test_mapping.FAKES / executable)) + ', run_name="__main__")\n')
+            wrapper.chmod(0o700)
+            self.env['ORCEXE_BIN_' + tool.upper().replace('-', '_')] = str(wrapper)
+
+    def test_goal_creates_one_commit_before_missing_map_without_model(self):
+        code, out, err = self.invoke('--goal', 'tests pass')
+        commits = self.git_run(self.main, 'rev-list', '--all').splitlines()
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), commits[0])
+        self.assertEqual((code, out, err), (exitcodes.USAGE, '',
+            'orcexe: created initial commit ' + commits[0][:7]
+            + ' (repository had no commits)\nnot_seen: map_missing\n'))
+        self.assertEqual(self.model_calls(), [])
+
+    def test_goal_preserves_existing_history_and_prints_no_created_line(self):
+        (self.main / 'README.md').write_text('Example\n')
+        (self.main / 'src').mkdir()
+        (self.main / 'src/app.py').write_text('def run():\n    pass\n')
+        self.git_run(self.main, 'add', '.')
+        self.git_run(self.main, 'commit', '-qm', 'seed')
+        head = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        commits = self.git_run(self.main, 'rev-list', '--all')
+        self.value = test_questions.project(head)
+        self.write_map()
+        code, out, err = self.invoke('--goal', 'tests pass')
+        self.assertEqual((code, err), (exitcodes.OK, ''), out)
+        self.assertEqual(json.loads(out)['status'], 'proposed')
+        self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), head)
+        self.assertEqual(self.git_run(self.main, 'rev-list', '--all'), commits)
+
+    def test_goal_without_identity_preserves_git_bytes_and_creates_no_commit(self):
+        self.global_config.write_text('')
+        before = {path.relative_to(self.main).as_posix(): path.read_bytes()
+                  for path in (self.main / '.git').rglob('*') if path.is_file()}
+        code, out, err = self.invoke('--goal', 'tests pass')
+        self.assertEqual((code, out), (exitcodes.FAIL, ''))
+        self.assertEqual(err, 'Missing or invalid Git identity: user.name\n')
+        self.assertEqual({path.relative_to(self.main).as_posix(): path.read_bytes()
+                          for path in (self.main / '.git').rglob('*') if path.is_file()}, before)
+        self.assertEqual(self.git_run(self.main, 'rev-list', '--all'), '')
+        self.assertEqual(self.model_calls(), [])
+
+    def test_non_repository_keeps_existing_plan_error(self):
+        self.assertEqual(self.invoke('--goal', 'tests pass', repo=self.home),
+                         (exitcodes.USAGE, '', 'not_seen: not_a_repository\n'))
+        self.assertEqual(self.model_calls(), [])
+
+    def test_other_intake_errors_stop_before_planning(self):
+        with mock.patch.object(newproject, 'ensure_initial_commit',
+                               side_effect=intake.IntakeError('Incomplete Git operation: commit')), \
+                mock.patch.object(planning, 'plan_command') as plan:
+            self.assertEqual(self.invoke('--goal', 'tests pass'),
+                             (exitcodes.FAIL, '', 'Incomplete Git operation: commit\n'))
+        plan.assert_not_called()
+        self.assertEqual(self.model_calls(), [])
+
+    def test_approve_and_run_never_ensure_initial_commit(self):
+        for option, module, name in (('--approve', planning, 'plan_command'),
+                                     ('--run', planrun, 'run_command')):
+            with self.subTest(option=option), \
+                    mock.patch.object(newproject, 'ensure_initial_commit') as ensure, \
+                    mock.patch.object(module, name, return_value=exitcodes.OK) as dispatch:
+                self.assertEqual(self.invoke(option, 'missing'), (exitcodes.OK, '', ''))
+                ensure.assert_not_called()
+                dispatch.assert_called_once()
+
+    def test_argument_errors_precede_initial_commit(self):
+        cases = [('--goal', 'tests pass', '--resume'),
+                 ('--goal', 'tests pass', '--load-max', '0'),
+                 ('--goal', 'tests pass', '--parallel'),
+                 ('--goal', 'tests pass', '--max-calls', '1'),
+                 ('--goal', 'tests pass', '--max-minutes', '1'),
+                 ('--goal', 'tests pass', '--defer', 'T1'),
+                 ('--goal', 'tests pass', '--open', 'T1'),
+                 ('--approve', 'missing', '--open', 'none'),
+                 ('--approve', 'missing', '--defer', 'T1', '--open', 'T2')]
+        for options in cases:
+            with self.subTest(options=options), \
+                    mock.patch.object(newproject, 'ensure_initial_commit') as ensure, \
+                    mock.patch.object(planning, 'plan_command') as plan:
+                with self.assertRaises(SystemExit) as caught:
+                    self.invoke(*options)
+                self.assertEqual(caught.exception.code, exitcodes.USAGE)
+                ensure.assert_not_called()
+                plan.assert_not_called()
+
+    def test_goal_defaults_to_current_directory(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(Path, 'cwd', return_value=self.main), \
+                mock.patch.object(newproject, 'ensure_initial_commit', return_value=None) as ensure, \
+                mock.patch.object(planning, 'plan_command', return_value=exitcodes.OK), \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(cli.main(['plan', '--goal', 'tests pass']), exitcodes.OK)
+        ensure.assert_called_once_with(self.main)
+        self.assertEqual((out.getvalue(), err.getvalue()), ('', ''))
 
 
 if __name__ == '__main__':
