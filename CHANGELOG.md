@@ -1,5 +1,10 @@
 ## Unreleased
 
+### T116 — Empty repositories get an initial commit (v0.5 slice 0.5f, part 2).
+
+- `orcexe plan --goal` on a repository with no commits first creates one empty commit ("orcexe: initial commit") with the user's own Git identity, then continues the normal question flow. Working-tree files stay untracked. A missing Git identity is reported by name and nothing is committed (decision 035).
+- Slow suite: the reference adapter's big-line scenario now expects `output_capped`.
+
 ### T115 — New-project building blocks (v0.5 slice 0.5f, part 1); redactor false positives.
 
 - New `newproject` helpers: project state detection, interview questions, stack choice, skeleton goal and `next_step`. `brief.validate_brief` and `brief.render_brief`. Not yet wired into the CLI.
