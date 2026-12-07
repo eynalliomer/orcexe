@@ -7,12 +7,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+from tests.unit.test_gitutil import GitFixture
 from orcexe import brief, cli, exitcodes, fsio, gitutil, intake, mapping
 from orcexe import newproject, planning, questions
+from orcexe import planrun
 
 
 class NewProjectPlanTests(unittest.TestCase):
@@ -285,6 +288,201 @@ class NewProjectPlanTests(unittest.TestCase):
                                                  'not_seen: ' + reason + '\n'))
         self.assertFalse(self.directory.exists())
 
+
+class NewProjectPlanRoutingTests(GitFixture):
+    def setUp(self):
+        super().setUp()
+        environment = mock.patch.dict(os.environ, self.env, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def invoke(self, *options, repo=True):
+        argv = ['plan']
+        if repo:
+            argv += ['--repo', str(self.main)]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(argv + list(options))
+        return code, out.getvalue(), err.getvalue()
+
+    def commit(self, *names):
+        for name in names:
+            path = self.main / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n', encoding='utf-8')
+        self.git_run(self.main, 'add', '.')
+        self.git_run(self.main, 'commit', '--quiet', '--allow-empty', '-m', 'fixture')
+
+    def assert_new_project_route(self, initial=False, repo=True):
+        calls = mock.Mock()
+        with mock.patch.object(newproject, 'ensure_initial_commit',
+                               wraps=newproject.ensure_initial_commit) as ensure, \
+                mock.patch.object(newproject, 'project_state',
+                                  wraps=newproject.project_state) as state, \
+                mock.patch.object(newproject, 'plan_new_project',
+                                  wraps=newproject.plan_new_project) as new_plan, \
+                mock.patch.object(planning, 'plan_command') as plan:
+            for name, method in (('ensure', ensure), ('state', state), ('new_plan', new_plan)):
+                calls.attach_mock(method, name)
+            code, out, err = self.invoke('--goal', 'tests pass', repo=repo)
+        self.assertEqual([call[0] for call in calls.mock_calls],
+                         ['ensure', 'state', 'new_plan'])
+        ensure.assert_called_once_with(self.main)
+        state.assert_called_once_with(self.main)
+        self.assertEqual(new_plan.call_args.args, (self.main, 'tests pass'))
+        self.assertEqual(set(new_plan.call_args.kwargs), {'out', 'err'})
+        self.assertEqual(new_plan.call_args.kwargs['out'].getvalue(), out)
+        self.assertEqual(new_plan.call_args.kwargs['err'].getvalue(), err)
+        plan.assert_not_called()
+        head = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        form = json.loads((self.main / '.orcexe/form.json').read_text())
+        self.assertEqual(form['head'], head)
+        prefix = ('orcexe: created initial commit ' + head[:7]
+                  + ' (repository had no commits)\n') if initial else ''
+        self.assertEqual((code, out, err),
+                         (planning.EXIT_REASONS['questions_pending'],
+                          questions.render(form) + '\n', prefix + 'not_seen: questions_pending\n'))
+
+    def test_unborn_repo_creates_initial_commit_before_new_project_plan(self):
+        self.assert_new_project_route(initial=True)
+        self.assertEqual(self.git_run(self.main, 'rev-list', '--count', 'HEAD'), '1\n')
+        self.assertEqual(self.git_run(self.main, 'ls-tree', '-r', 'HEAD'), '')
+
+    def test_scaffolding_only_head_uses_new_project_plan(self):
+        self.commit('README.md', 'LICENSE', '.gitignore', '.editorconfig')
+        head = self.git_run(self.main, 'rev-parse', 'HEAD')
+        self.assert_new_project_route()
+        self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD'), head)
+
+    def test_goal_defaults_to_current_directory(self):
+        with mock.patch.object(Path, 'cwd', return_value=self.main):
+            self.assert_new_project_route(initial=True, repo=False)
+
+    def test_new_project_return_code_and_current_streams_are_forwarded(self):
+        self.commit('README.md')
+
+        def publish(repo, goal, *, out, err):
+            self.assertIs(out, sys.stdout)
+            self.assertIs(err, sys.stderr)
+            print('new project', file=out)
+            print('new project failed', file=err)
+            return exitcodes.FAIL
+
+        with mock.patch.object(newproject, 'plan_new_project', side_effect=publish) as new_plan, \
+                mock.patch.object(planning, 'plan_command') as plan:
+            self.assertEqual(self.invoke('--goal', 'tests pass'),
+                             (exitcodes.FAIL, 'new project\n', 'new project failed\n'))
+        new_plan.assert_called_once()
+        plan.assert_not_called()
+
+    def test_committed_source_reaches_existing_plan_with_unchanged_arguments(self):
+        self.commit('README.md', 'src/app.py')
+        head = self.git_run(self.main, 'rev-parse', 'HEAD')
+
+        def publish(args):
+            self.assertEqual(vars(args), dict(
+                command='plan', repo=str(self.main), json=True, goal='tests pass',
+                approve=None, run=None, resume=False, parallel=False, load_max=None,
+                max_calls=None, max_minutes=None, defer=None, open=None))
+            print('existing project')
+            print('existing diagnostic', file=sys.stderr)
+            return exitcodes.USAGE
+
+        with mock.patch.object(newproject, 'plan_new_project') as new_plan, \
+                mock.patch.object(planning, 'plan_command', side_effect=publish) as plan:
+            self.assertEqual(self.invoke('--goal', 'tests pass', '--json'),
+                             (exitcodes.USAGE, 'existing project\n', 'existing diagnostic\n'))
+        new_plan.assert_not_called()
+        plan.assert_called_once()
+        self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD'), head)
+
+    def test_non_repository_keeps_existing_error_without_classification(self):
+        with mock.patch.object(newproject, 'project_state') as state, \
+                mock.patch.object(newproject, 'plan_new_project') as new_plan:
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(['plan', '--repo', str(self.home), '--goal', 'tests pass'])
+        self.assertEqual((code, out.getvalue(), err.getvalue()),
+                         (exitcodes.USAGE, '', 'not_seen: not_a_repository\n'))
+        state.assert_not_called()
+        new_plan.assert_not_called()
+
+    def test_missing_identity_stops_before_classification_and_planning(self):
+        self.git_run(self.main, 'config', '--unset', 'user.name')
+        with mock.patch.object(newproject, 'project_state') as state, \
+                mock.patch.object(newproject, 'plan_new_project') as new_plan, \
+                mock.patch.object(planning, 'plan_command') as plan:
+            self.assertEqual(self.invoke('--goal', 'tests pass'),
+                             (exitcodes.FAIL, '', 'Missing or invalid Git identity: user.name\n'))
+        state.assert_not_called()
+        new_plan.assert_not_called()
+        plan.assert_not_called()
+        self.assertEqual(self.git_run(self.main, 'rev-list', '--all'), '')
+
+    def test_classification_intake_errors_fail_without_planning(self):
+        self.commit('README.md')
+        for message in ('Incomplete Git operation: ls-tree', 'not_a_repository'):
+            with self.subTest(message=message), \
+                    mock.patch.object(newproject, 'project_state',
+                                      side_effect=intake.IntakeError(message)) as state, \
+                    mock.patch.object(newproject, 'plan_new_project') as new_plan, \
+                    mock.patch.object(planning, 'plan_command') as plan:
+                self.assertEqual(self.invoke('--goal', 'tests pass'),
+                                 (exitcodes.FAIL, '', message + '\n'))
+                state.assert_called_once_with(self.main)
+                new_plan.assert_not_called()
+                plan.assert_not_called()
+
+    def test_approve_and_run_skip_new_project_helpers(self):
+        for option, module, name in (('--approve', planning, 'plan_command'),
+                                     ('--run', planrun, 'run_command')):
+            with self.subTest(option=option), \
+                    mock.patch.object(newproject, 'ensure_initial_commit') as ensure, \
+                    mock.patch.object(newproject, 'project_state') as state, \
+                    mock.patch.object(newproject, 'plan_new_project') as new_plan, \
+                    mock.patch.object(module, name, return_value=exitcodes.OK) as dispatch:
+                self.assertEqual(self.invoke(option, 'missing'), (exitcodes.OK, '', ''))
+                ensure.assert_not_called()
+                state.assert_not_called()
+                new_plan.assert_not_called()
+                dispatch.assert_called_once()
+
+    def test_argument_errors_keep_output_and_precede_all_side_effects(self):
+        cases = [
+            (('--goal', 'tests pass', '--resume'), '--resume requires --run'),
+            (('--goal', 'tests pass', '--load-max', '0'), '--load-max requires --run'),
+            (('--goal', 'tests pass', '--parallel'), '--parallel requires --run'),
+            (('--goal', 'tests pass', '--max-calls', '1'),
+             '--max-calls and --max-minutes require --run'),
+            (('--goal', 'tests pass', '--max-minutes', '1'),
+             '--max-calls and --max-minutes require --run'),
+            (('--goal', 'tests pass', '--defer', 'T1'), '--defer and --open require --approve'),
+            (('--goal', 'tests pass', '--open', 'T1'), '--defer and --open require --approve'),
+            (('--approve', 'missing', '--open', 'none'), '--open needs task ids'),
+            (('--approve', 'missing', '--defer', 'T1', '--open', 'T2'),
+             '--defer and --open are separate decisions'),
+        ]
+        usage = ('usage: orcexe [-h]\n'
+                 '              {clean,version,map,plan,status,task,questions,answer,intake,'
+                 'history,slop,doctor,probe,do,run,trust,host,ledger}\n'
+                 '              ...\n')
+        for options, message in cases:
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(options=options), \
+                    mock.patch.object(newproject, 'ensure_initial_commit') as ensure, \
+                    mock.patch.object(newproject, 'project_state') as state, \
+                    mock.patch.object(newproject, 'plan_new_project') as new_plan, \
+                    mock.patch.object(planning, 'plan_command') as plan, \
+                    redirect_stdout(out), redirect_stderr(err):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.main(['plan', '--repo', str(self.main), *options])
+                self.assertEqual(caught.exception.code, exitcodes.USAGE)
+                self.assertEqual((out.getvalue(), err.getvalue()),
+                                 ('', usage + 'orcexe: error: ' + message + '\n'))
+                ensure.assert_not_called()
+                state.assert_not_called()
+                new_plan.assert_not_called()
+                plan.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

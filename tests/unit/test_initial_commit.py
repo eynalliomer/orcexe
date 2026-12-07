@@ -279,9 +279,12 @@ class PlanInitialCommitTests(GitFixture):
         commits = self.git_run(self.main, 'rev-list', '--all').splitlines()
         self.assertEqual(len(commits), 1)
         self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), commits[0])
-        self.assertEqual((code, out, err), (exitcodes.USAGE, '',
-            'orcexe: created initial commit ' + commits[0][:7]
-            + ' (repository had no commits)\nnot_seen: map_missing\n'))
+        # Decision 035: a new project goes to the interview, not to map/plan.
+        self.assertEqual(code, exitcodes.USAGE)
+        self.assertTrue(err.startswith('orcexe: created initial commit ' + commits[0][:7]
+                                       + ' (repository had no commits)\n'))
+        self.assertIn('questions_pending', err)
+        self.assertIn('Form ', out)
         self.assertEqual(self.model_calls(), [])
 
     def test_goal_preserves_existing_history_and_prints_no_created_line(self):
@@ -361,6 +364,7 @@ class PlanInitialCommitTests(GitFixture):
         with mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(Path, 'cwd', return_value=self.main), \
                 mock.patch.object(newproject, 'ensure_initial_commit', return_value=None) as ensure, \
+                mock.patch.object(newproject, 'project_state', return_value='existing'), \
                 mock.patch.object(planning, 'plan_command', return_value=exitcodes.OK), \
                 redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(cli.main(['plan', '--goal', 'tests pass']), exitcodes.OK)

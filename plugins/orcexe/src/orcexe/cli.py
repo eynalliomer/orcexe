@@ -418,6 +418,14 @@ def main(argv=None):
                 if commit is not None:
                     print("orcexe: created initial commit " + commit[:7]
                           + " (repository had no commits)", file=sys.stderr)
+                path = Path(args.repo) if args.repo else Path.cwd()
+                try:
+                    if newproject.project_state(path) == "new":
+                        return newproject.plan_new_project(path, args.goal,
+                                                           out=sys.stdout, err=sys.stderr)
+                except intake.IntakeError as error:
+                    print(error, file=sys.stderr)
+                    return exitcodes.FAIL
         from orcexe.planning import plan_command
         return plan_command(args)
 
