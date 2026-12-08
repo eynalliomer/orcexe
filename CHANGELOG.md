@@ -1,5 +1,9 @@
 ## Unreleased
 
+### T118 — The walking-skeleton goal now reaches a real plan (v0.5 slice 0.5f, part 4).
+
+- After the interview, orcexe saves `.orcexe/skeleton.json` next to the brief. Running `orcexe plan --goal` with that exact goal (and an unchanged brief) writes a starter project map without a model call and continues into normal planning, instead of starting the interview again with a nested goal.
+
 ### T117 — New projects start with the interview (v0.5 slice 0.5f, part 3).
 
 - `orcexe plan --goal` on a new project (no commits, or only README/LICENSE/.gitignore-style files) now asks the new-project interview through the usual `orcexe answer` form instead of looking for a project map. When every topic and the starter stack are decided, it writes `.orcexe/brief.md` and prints the walking-skeleton goal to plan next. Existing projects are unchanged.
