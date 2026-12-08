@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import hashlib
 import io
 import json
 import os
@@ -14,7 +15,7 @@ from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
 from orcexe import brief, cli, exitcodes, fsio, gitutil, intake, mapping
-from orcexe import newproject, planning, questions
+from orcexe import map_update, newproject, planning, questions, slop
 from orcexe import planrun
 
 
@@ -80,6 +81,16 @@ class NewProjectPlanTests(unittest.TestCase):
         form = json.loads(path.read_text(encoding='utf-8'))
         self.assertEqual(form['form_id'], questions.form_hash(form))
         return form
+
+    def complete_interview(self):
+        for _ in range(8):
+            code, _, err = self.invoke()
+            if code == exitcodes.OK:
+                return newproject.next_step(self.goal, questions.read_decisions(self.directory))
+            self.assertEqual((code, err), (planning.EXIT_REASONS['questions_pending'],
+                                          'not_seen: questions_pending\n'))
+            self.answer(self.read_form())
+        self.fail('Interview did not reach the skeleton within eight rounds')
 
     def test_unborn_publishes_private_form_without_committing_or_other_writes(self):
         before = self.outside_state_snapshot()
@@ -153,8 +164,140 @@ class NewProjectPlanTests(unittest.TestCase):
                          'CI workflow \\`.github/workflows/ci.yml\\` runs both commands."')
         self.assertEqual(self.outside_state_snapshot(), before)
         self.assertEqual({p.name for p in self.directory.iterdir()},
-                         {'form.json', 'decisions.jsonl', 'brief.md'})
+                         {'form.json', 'decisions.jsonl', 'brief.md', 'skeleton.json'})
         self.assertEqual(self.invoke(), (exitcodes.OK, out, ''))
+
+    def test_skeleton_content_mode_and_write_order(self):
+        newproject.ensure_initial_commit(self.repo)
+        with mock.patch.object(fsio, 'atomic_write_json', wraps=fsio.atomic_write_json) as write:
+            step = self.complete_interview()
+        path = self.directory / 'skeleton.json'
+        expected = dict(schema='orcexe.skeleton.v1', stack=step['stack'], goal=step['goal'],
+                        brief_sha256=hashlib.sha256((self.directory / 'brief.md').read_bytes()).hexdigest())
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(write.call_args, mock.call(path, expected, mode=0o600))
+        path.unlink()
+        (self.directory / 'brief.md').unlink()
+
+        def check_brief(destination, value, **options):
+            self.assertEqual(destination, path)
+            self.assertEqual(brief.validate_brief(
+                (self.directory / 'brief.md').read_text(encoding='utf-8')), [])
+            self.assertEqual(value, expected)
+            raise OSError('unavailable')
+
+        with mock.patch.object(fsio, 'atomic_write_json', side_effect=check_brief):
+            self.assertEqual(self.invoke(), (planning.EXIT_REASONS['write_failed'], '',
+                                             'not_seen: write_failed\n'))
+        self.assertFalse(path.exists())
+
+    def test_matching_skeleton_writes_deterministic_loadable_starter_without_interview_or_model(self):
+        (self.repo / 'Makefile').write_text('test:\n\tpython -m unittest discover\n', encoding='utf-8')
+        self.git('add', 'Makefile')
+        self.git('commit', '--quiet', '-m', 'fixture')
+        head = self.git('rev-parse', 'HEAD').decode('ascii').strip()
+        step = self.complete_interview()
+        before = self.outside_state_snapshot()
+        discovery = intake.scan(self.repo)[1]
+        quality = slop.scan(self.repo)[1]
+        self.assertTrue(discovery['commands'])
+        with mock.patch.object(questions, 'read_decisions', side_effect=AssertionError('interview')), \
+                mock.patch.object(newproject, 'next_step', side_effect=AssertionError('interview')), \
+                mock.patch.object(mapping, 'manager_run', side_effect=AssertionError('model')), \
+                mock.patch.object(planning, 'plan_command', side_effect=AssertionError('plan')), \
+                mock.patch('socket.socket', side_effect=AssertionError('network')):
+            self.assertEqual(self.invoke(goal=step['goal']), (newproject.CONTINUE_TO_PLAN, '', ''))
+            project = json.loads((self.directory / 'project-map.json').read_text(encoding='utf-8'))
+            texts = {name: (self.directory / name).read_bytes() for name in
+                     ('project-map.json', 'project-map.md', 'history.md', 'direction.md')}
+            self.assertEqual(self.invoke(goal=step['goal']), (newproject.CONTINUE_TO_PLAN, '', ''))
+        self.assertEqual(project, dict(
+            schema='orcexe.project_map.v1', intake_sha=head,
+            stack=[dict(name='Python CLI', version=None, evidence=[])],
+            architecture=dict(summary='Web app', evidence=[], modules=[]),
+            commands={kind: dict(status='unknown' if any(c['kind'] == kind for c in discovery['commands'])
+                                 else 'missing', candidates=[c['id'] for c in discovery['commands']
+                                                            if c['kind'] == kind]) for kind in mapping.KINDS},
+            risk_map=[], do_not_touch=[], conventions=[], unknowns=[],
+            quality=dict(slop_report='.orcexe/slop-report.md', counts=quality['counts']),
+            history='.orcexe/history.md', direction='.orcexe/direction.md', history_sentences=[],
+            direction_sentences=dict(stated=[], inferred=[], conflicts=[]),
+            dropped=dict(count=0, items=[]), manager=project['manager']))
+        self.assertIsInstance(project['manager'], dict)
+        self.assertNotIn('inputs_sha256', project)
+        self.assertEqual(map_update.load(self.directory), project)
+        self.assertEqual(texts['project-map.md'].decode('utf-8'), mapping.render_map(project))
+        self.assertEqual(texts['history.md'].decode('utf-8'), mapping.render_sentences('History', {'': []}))
+        self.assertEqual(texts['direction.md'].decode('utf-8'),
+                         mapping.render_sentences('Direction', project['direction_sentences']))
+        self.assertEqual({name: (self.directory / name).read_bytes() for name in texts}, texts)
+        self.assertEqual(self.outside_state_snapshot(), before)
+
+    def test_different_goal_takes_interview_path_without_starter_map(self):
+        newproject.ensure_initial_commit(self.repo)
+        step = self.complete_interview()
+        (self.directory / 'decisions.jsonl').unlink()
+        for goal in ('A different project', step['goal'] + ' '):
+            with self.subTest(goal=goal), \
+                    mock.patch.object(newproject, 'next_step', wraps=newproject.next_step) as next_step:
+                self.assertEqual(self.invoke(goal=goal)[0], planning.EXIT_REASONS['questions_pending'])
+            next_step.assert_called_once_with(goal, [])
+            self.assertFalse((self.directory / 'project-map.json').exists())
+
+    def test_edited_brief_does_not_write_starter_map(self):
+        newproject.ensure_initial_commit(self.repo)
+        step = self.complete_interview()
+        with (self.directory / 'brief.md').open('ab') as handle:
+            handle.write(b'\n')
+        with mock.patch.object(newproject, 'next_step', wraps=newproject.next_step) as next_step:
+            self.invoke(goal=step['goal'])
+        next_step.assert_called_once()
+        self.assertFalse((self.directory / 'project-map.json').exists())
+
+    def test_missing_invalid_or_symlink_skeleton_falls_through(self):
+        newproject.ensure_initial_commit(self.repo)
+        step = self.complete_interview()
+        path = self.directory / 'skeleton.json'
+        original = path.read_text(encoding='utf-8')
+        saved = json.loads(original)
+        cases = [None, '{', '[]', '{}', original.replace('orcexe.skeleton.v1', 'other'),
+                 json.dumps(dict(saved, stack='unknown')), json.dumps(dict(saved, stack=[])),
+                 json.dumps(dict(saved, goal=None)), json.dumps(dict(saved, brief_sha256='0' * 64)),
+                 '"' + '\\u0000' + '"', 'symlink']
+        (self.directory / 'decisions.jsonl').unlink()
+        for content in cases:
+            with self.subTest(content=content):
+                path.unlink(missing_ok=True)
+                if content == 'symlink':
+                    target = self.root / 'saved-skeleton.json'
+                    target.write_text(original, encoding='utf-8')
+                    path.symlink_to(target)
+                elif content is not None:
+                    path.write_text(content, encoding='utf-8')
+                with mock.patch.object(newproject, 'next_step', wraps=newproject.next_step) as next_step:
+                    self.assertEqual(self.invoke(goal=step['goal'])[0],
+                                     planning.EXIT_REASONS['questions_pending'])
+                next_step.assert_called_once_with(step['goal'], [])
+                self.assertFalse((self.directory / 'project-map.json').exists())
+
+    def test_matching_skeleton_without_head_falls_through(self):
+        step = self.complete_interview()
+        with mock.patch.object(newproject, 'next_step', wraps=newproject.next_step) as next_step:
+            self.invoke(goal=step['goal'])
+        next_step.assert_called_once()
+        self.assertFalse((self.directory / 'project-map.json').exists())
+
+    def test_starter_publication_errors_keep_public_exit_reasons(self):
+        newproject.ensure_initial_commit(self.repo)
+        step = self.complete_interview()
+        for error, reason in ((OSError('unavailable'), 'write_failed'),
+                              (fsio.OrcexeDirError('unsafe'), 'orcexe_invalid'),
+                              (ValueError('output_symlink'), 'output_symlink')):
+            with self.subTest(reason=reason), mock.patch.object(mapping, 'publish', side_effect=error):
+                self.assertEqual(self.invoke(goal=step['goal']),
+                                 (planning.EXIT_REASONS[reason], '', 'not_seen: ' + reason + '\n'))
+        self.assertFalse((self.directory / 'project-map.json').exists())
 
     def test_fully_cued_goal_publishes_stack_form_that_answer_accepts(self):
         head = newproject.ensure_initial_commit(self.repo)

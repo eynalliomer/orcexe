@@ -1,6 +1,8 @@
 """Classify committed project paths and build offline new-project steps."""
 
 from fnmatch import fnmatchcase
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -9,11 +11,12 @@ import sys
 import tempfile
 import time
 
-from orcexe import exitcodes, fsio, gitutil, intake, mapping, questions
+from orcexe import exitcodes, fsio, gitutil, intake, mapping, published, questions, slop
 from orcexe.brief import render_brief, validate_brief
 
 
 _SCAFFOLDING = ('README*', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig')
+CONTINUE_TO_PLAN = object()
 
 STACKS = (
     dict(id='python-cli', label='Python CLI',
@@ -154,12 +157,71 @@ def next_step(first_message, decisions=()):
                 goal=skeleton_goal(problem, stack))
 
 
+def _matching_skeleton(directory, goal):
+    """Return the saved stack and brief only for an unchanged skeleton goal."""
+    path = directory / 'skeleton.json'
+    brief_path = directory / 'brief.md'
+    try:
+        if path.is_symlink() or brief_path.is_symlink():
+            return None
+        saved = fsio.read_json(path)
+        if (not isinstance(saved, dict)
+                or set(saved) != {'schema', 'stack', 'goal', 'brief_sha256'}
+                or saved['schema'] != 'orcexe.skeleton.v1'
+                or saved['goal'] != goal):
+            return None
+        stack = next((item for item in STACKS if item['id'] == saved['stack']), None)
+        if stack is None:
+            return None
+        raw = brief_path.read_bytes()
+        if saved['brief_sha256'] != hashlib.sha256(raw).hexdigest():
+            return None
+        text = raw.decode('utf-8')
+        if validate_brief(text):
+            return None
+        return stack, text
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _write_starter_map(repo, directory, head, stack, text):
+    """Publish the CLI-owned starter shape using only model-free observations."""
+    u1 = intake.scan(repo)[1]
+    quality = slop.scan(repo)[1]
+    # Saved briefs are rendered by next_step with these canonical headings.
+    problem = text.split('## Problem\n', 1)[1].split('\n## Users\n', 1)[0].strip()
+    result = dict(
+        schema='orcexe.project_map.v1', intake_sha=head,
+        stack=[dict(name=stack['label'], version=None, evidence=[])],
+        architecture=dict(summary=problem, evidence=[], modules=[]),
+        commands={kind: dict(status='unknown' if any(c['kind'] == kind for c in u1['commands']) else 'missing',
+                             candidates=[c['id'] for c in u1['commands'] if c['kind'] == kind]) for kind in mapping.KINDS},
+        risk_map=[], do_not_touch=[], conventions=[], unknowns=[],
+        quality=dict(slop_report='.orcexe/slop-report.md', counts=quality['counts']),
+        history='.orcexe/history.md', direction='.orcexe/direction.md',
+        history_sentences=[], direction_sentences=dict(stated=[], inferred=[], conflicts=[]),
+        dropped=dict(count=0, items=[]), manager=dict(tool=None, model=None, starter=True))
+    texts = {
+        'project-map.json': json.dumps(result, ensure_ascii=False, indent=2) + '\n',
+        'project-map.md': mapping.render_map(result),
+        'history.md': mapping.render_sentences('History', {'': []}),
+        'direction.md': mapping.render_sentences('Direction', result['direction_sentences']),
+    }
+    fsio.require_main_orcexe(repo)
+    outputs, _ = published.prepare(directory, texts, published.read(directory))
+    mapping.publish(directory, outputs)
+
+
 def plan_new_project(repo, goal, out=sys.stdout, err=sys.stderr) -> int:
-    """Publish the next offline interview form or a validated skeleton brief."""
+    """Publish an interview step, or return CONTINUE_TO_PLAN after a starter map."""
     from orcexe import planning
 
     try:
         repo, directory, head = mapping.repository_context(repo)
+        saved = _matching_skeleton(directory, goal) if head is not None else None
+        if saved is not None:
+            _write_starter_map(repo, directory, head, *saved)
+            return CONTINUE_TO_PLAN
         decisions = [d for d in questions.read_decisions(directory)
                      if d.get('schema') == 'orcexe.decision.v1'
                      and d.get('kind') not in planning.DECISION_KINDS + (planning.CONTRACT_KIND,)]
@@ -177,6 +239,9 @@ def plan_new_project(repo, goal, out=sys.stdout, err=sys.stderr) -> int:
             raise ValueError('internal_error')
         fsio.require_main_orcexe(repo)
         fsio.atomic_write_text(directory / 'brief.md', step['brief'], mode=0o600)
+        fsio.atomic_write_json(directory / 'skeleton.json', dict(
+            schema='orcexe.skeleton.v1', stack=step['stack'], goal=step['goal'],
+            brief_sha256=hashlib.sha256(step['brief'].encode('utf-8')).hexdigest()), mode=0o600)
         print('Stack: ' + step['stack'], file=out)
         print(step['goal'], file=out)
         # Keep the suggested command safe to paste into a shell, including the
