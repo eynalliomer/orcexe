@@ -176,6 +176,21 @@ class CliTests(unittest.TestCase):
         self.assertTrue(result.stdout.endswith("\n"))
         self.assertEqual(result.stderr, "")
 
+    def test_version_json_matches_local_release_metadata(self):
+        result = self.run_module("version", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        version = json.loads(result.stdout)["version"]
+        self.assertEqual(version, self.version)
+        marketplace = json.loads(
+            (ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(marketplace["metadata"]["version"], version)
+        entry = next(item for item in marketplace["plugins"] if item["name"] == "orcexe")
+        self.assertEqual(entry["version"], version)
+        status = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[6]
+        self.assertEqual(status, "Status: **v{}** (local, not published): install/uninstall, "
+                         "Codex/Cursor/Gemini hosts, clean, and a new-project interview "
+                         "that reaches a plan.".format(version))
+
     def test_no_subcommand(self):
         result = self.run_module()
         self.assertEqual(result.returncode, 2)

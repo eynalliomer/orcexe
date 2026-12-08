@@ -4,7 +4,7 @@ orcexe is an open-source Python CLI and Claude Code plugin that orchestrates AI 
 It uses only the Python standard library and supports Python 3.9 and later.
 orcexe has no telemetry.
 
-Status: **v0.3.0** (local, not published): existing-project map, plan, standard and minimal risky lanes, partial plan approval and a call budget. See `CHANGELOG.md` for known gaps.
+Status: **v0.5.0** (local, not published): install/uninstall, Codex/Cursor/Gemini hosts, clean, and a new-project interview that reaches a plan.
 
 ## Flow
 
