@@ -4,7 +4,7 @@ Run with --fixture f1-web --task T1 --executor codex [--seed slop].
 The integration returns a mapping with the observed model, actual_lane, attempts,
 l2_findings and worktree (the checkout to test). Unknown observations are None.
 Plan routing cannot force --executor, so runs record executor_selection_unsupported.
---budget-pct is validated here; quota enforcement belongs to the T5 integration.
+--budget-pct limits the batch's quota increase before starting another repeat.
 """
 
 import argparse
@@ -24,6 +24,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_DIR = ROOT / "eval"
 sys.path.insert(0, str(ROOT / "plugins" / "orcexe" / "src"))
+from orcexe.adapters import CodexAdapter, ClaudeCodeAdapter, CursorAdapter
 from orcexe.miniyaml import load_path
 
 
@@ -123,8 +124,24 @@ def invoke_orcexe(repo, task, executor, env):
 
 
 def read_quota(executor):
-    """Return used quota percent, or None when unavailable (T5 integration)."""
-    return None
+    """Return the primary window's used percent, or None when unavailable."""
+    adapters = {"codex": CodexAdapter, "claude": ClaudeCodeAdapter,
+                "cursor": CursorAdapter}
+    quota = adapters[executor]().quota()
+    if not isinstance(quota, dict) or quota.get("source") == "none":
+        return None
+    windows = quota.get("windows")
+    if not isinstance(windows, list) or not windows:
+        return None
+    window = (next((item for item in windows
+                    if isinstance(item, dict) and item.get("name") == "primary"), None)
+              if executor == "codex" else windows[0])
+    if not isinstance(window, dict):
+        return None
+    used_pct = window.get("used_pct")
+    if type(used_pct) not in (int, float) or not 0 <= used_pct <= 100:
+        return None
+    return float(used_pct)
 
 
 def _positive_int(value):
@@ -322,11 +339,26 @@ def main(argv=None):
     args = parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     failed = False
-    for _ in range(args.repeat):
-        result = run_once(args)
+    baseline = latest = None
+    for index in range(args.repeat):
+        budget_exceeded = (index > 0 and baseline is not None and latest is not None
+                           and latest - baseline > args.budget_pct)
+        if budget_exceeded:
+            result = dict.fromkeys(RESULT_FIELDS)
+            result.update(fixture=args.fixture, task=args.task, executor=args.executor,
+                          seed=args.seed, expected_lane=args.task_spec["expected_lane"],
+                          duration_s=0.0, quota_used_pct_before=latest,
+                          error="budget_exceeded")
+        else:
+            result = run_once(args)
+            if index == 0:
+                baseline = result["quota_used_pct_before"]
+            latest = result["quota_used_pct_after"]
         filename = datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
         with (args.out / filename).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(result, allow_nan=False) + "\n")
+        if budget_exceeded:
+            return 3
         failed = failed or result["error"] is not None or result["accepted"] is not True
     return int(failed)
 

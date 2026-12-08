@@ -21,6 +21,7 @@ SPEC = importlib.util.spec_from_file_location("eval_harness", ROOT / "eval" / "r
 HARNESS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HARNESS)
 RUN_ACCEPTANCE = HARNESS.run_acceptance
+READ_QUOTA = HARNESS.read_quota
 FIELDS = {
     "fixture", "task", "executor", "model", "seed", "expected_lane", "actual_lane",
     "accepted", "attempts", "duration_s", "quota_used_pct_before",
@@ -46,6 +47,7 @@ class EvalHarnessTests(unittest.TestCase):
         mock.patch.object(HARNESS, "EVAL_DIR", self.eval_dir).start()
         mock.patch.dict(os.environ, {
             "PATH": os.environ.get("PATH", os.defpath), "HOME": str(self.home),
+            "ORCEXE_STATE_DIR": str(self.directory / "state"),
             "GIT_CONFIG_GLOBAL": str(self.marker), "GIT_DIR": "/nonexistent/repo",
             "GIT_WORK_TREE": str(self.home), "GIT_AUTHOR_EMAIL": "inherited",
             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.bare",
@@ -112,6 +114,49 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertEqual(self.accept.call_count, 12)
         self.assertEqual(self.quota.call_count, 24)
         self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+    def test_budget_stops_before_next_repeat_and_overrides_earlier_failures(self):
+        self.quota.side_effect = [10.0, 13.0, 14.0, 16.0]
+        self.accept.return_value = False
+        self.assertEqual(HARNESS.main(self.argv(
+            "f1-web", "T1", "claude", "--seed", "slop",
+            "--repeat", "5", "--budget-pct", "5")), 3)
+        lines = self.results()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertEqual(self.quota.call_count, 4)
+        self.assertEqual(sum(line["error"] == "budget_exceeded" for line in lines), 1)
+        stopped = lines[-1]
+        self.assertEqual(stopped["fixture"], "f1-web")
+        self.assertEqual(stopped["task"], "T1")
+        self.assertEqual(stopped["executor"], "claude")
+        self.assertEqual(stopped["seed"], "slop")
+        self.assertEqual(stopped["expected_lane"], "fast")
+        self.assertIsNone(stopped["accepted"])
+        self.assertIsNone(stopped["attempts"])
+        self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+    def test_budget_allows_equal_or_lower_usage_and_checks_only_before_repeats(self):
+        for readings in ([10.0, 15.0, 11.0, 20.0],
+                         [50.0, 5.0, 3.0, 2.0]):
+            with self.subTest(readings=readings):
+                self.quota.side_effect = readings
+                self.assertEqual(HARNESS.main(self.argv(
+                    "f1-web", "T1", "codex", "--repeat", "2", "--budget-pct", "5")), 0)
+        self.assertEqual(len(self.results()), 4)
+        self.assertEqual(self.invoke.call_count, 4)
+        self.assertEqual(self.quota.call_count, 8)
+
+    def test_budget_does_not_fire_when_baseline_or_latest_is_unavailable(self):
+        for readings in ([None, 90.0, 10.0, 99.0, 99.0, 100.0],
+                         [10.0, None, 80.0, None, 90.0, 100.0]):
+            with self.subTest(readings=readings):
+                self.quota.side_effect = readings
+                self.assertEqual(HARNESS.main(self.argv(
+                    "f1-web", "T1", "cursor", "--repeat", "3", "--budget-pct", "5")), 0)
+        self.assertEqual(len(self.results()), 6)
+        self.assertEqual(self.invoke.call_count, 6)
+        self.assertEqual(self.quota.call_count, 12)
 
     def test_repo_is_committed_and_git_and_home_are_isolated(self):
         def inspect(repo, task, executor, env):
@@ -358,7 +403,9 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         self.marker.write_text("untouched\n")
         self.addCleanup(mock.patch.stopall)
         mock.patch.dict(os.environ, {"PATH": os.environ.get("PATH", os.defpath),
-                                    "HOME": str(self.home)}, clear=True).start()
+                                    "HOME": str(self.home),
+                                    "ORCEXE_STATE_DIR": str(self.directory / "state")},
+                        clear=True).start()
 
         def temporary(*args, **kwargs):
             return temporary_directory(*args, dir=self.directory, **kwargs)
@@ -601,6 +648,81 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
             "--fixture", "f1-web", "--task", "T1", "--executor", "claude"]))
         self.assertEqual(result["error"], "ValueError: acceptance failed")
         self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+
+class EvalQuotaTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        environment = mock.patch.dict(os.environ, {
+            "HOME": str(directory / "home"),
+            "ORCEXE_STATE_DIR": str(directory / "state"),
+        }, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_executor_mapping_and_primary_window_selection(self):
+        cases = (
+            ("codex", "CodexAdapter", {"source": "app-server", "windows": [
+                {"name": "secondary", "used_pct": 80},
+                {"name": "primary", "used_pct": 12.5}]}, 12.5),
+            ("claude", "ClaudeCodeAdapter", {"source": "stream", "windows": [
+                {"name": "five_hour", "used_pct": 25},
+                {"name": "seven_day", "used_pct": 70}]}, 25.0),
+            ("cursor", "CursorAdapter", {"source": "none", "windows": []}, None),
+        )
+        for executor, adapter, payload, expected in cases:
+            with self.subTest(executor=executor):
+                with mock.patch.object(HARNESS.CodexAdapter, "quota") as codex, \
+                        mock.patch.object(HARNESS.ClaudeCodeAdapter, "quota") as claude, \
+                        mock.patch.object(HARNESS.CursorAdapter, "quota") as cursor:
+                    probes = dict(CodexAdapter=codex, ClaudeCodeAdapter=claude,
+                                  CursorAdapter=cursor)
+                    probes[adapter].return_value = payload
+                    actual = READ_QUOTA(executor)
+                    self.assertEqual(actual, expected)
+                    if expected is not None:
+                        self.assertIsInstance(actual, float)
+                    for name, probe in probes.items():
+                        self.assertEqual(probe.call_count, int(name == adapter))
+
+    def test_unavailable_and_invalid_quota_values(self):
+        for executor, adapter in (("codex", "CodexAdapter"),
+                                  ("claude", "ClaudeCodeAdapter"),
+                                  ("cursor", "CursorAdapter")):
+            window_name = "primary" if executor == "codex" else "five_hour"
+            payloads = [None, {}, {"source": "none", "windows": [
+                {"name": window_name, "used_pct": 12.5}]},
+                {"source": "stream", "windows": []},
+                {"source": "stream", "windows": None},
+                {"source": "stream", "windows": [None]},
+                {"source": "stream", "windows": [{"name": window_name}]}]
+            payloads.extend({"source": "stream", "windows": [
+                {"name": window_name, "used_pct": value}]}
+                for value in (None, True, False, "12.5", -1, 101,
+                              float("nan"), float("inf"), float("-inf"), [], {}))
+            for payload in payloads:
+                with self.subTest(executor=executor, payload=payload), \
+                        mock.patch.object(getattr(HARNESS, adapter), "quota", return_value=payload):
+                    self.assertIsNone(READ_QUOTA(executor))
+
+    def test_codex_requires_named_primary_and_accepts_percentage_endpoints(self):
+        with mock.patch.object(HARNESS.CodexAdapter, "quota", return_value={
+                "source": "app-server", "windows": [{"name": "secondary", "used_pct": 30}]}):
+            self.assertIsNone(READ_QUOTA("codex"))
+        for value in (0, 100):
+            with self.subTest(value=value), mock.patch.object(
+                    HARNESS.CodexAdapter, "quota", return_value={"source": "app-server",
+                    "windows": [{"name": "primary", "used_pct": value}]}):
+                self.assertEqual(READ_QUOTA("codex"), float(value))
+                self.assertIsInstance(READ_QUOTA("codex"), float)
+
+    def test_unexpected_adapter_errors_propagate(self):
+        with mock.patch.object(HARNESS.ClaudeCodeAdapter, "quota",
+                               side_effect=RuntimeError("offline quota failure")):
+            with self.assertRaisesRegex(RuntimeError, "offline quota failure"):
+                READ_QUOTA("claude")
 
 
 if __name__ == "__main__":
