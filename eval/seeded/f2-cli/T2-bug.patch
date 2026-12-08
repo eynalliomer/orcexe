@@ -1,0 +1,13 @@
+diff --git a/cli.py b/cli.py
+index 7719587..403f5fa 100644
+--- a/cli.py
++++ b/cli.py
+@@ -24,6 +24,8 @@ def main(argv=None):
+                 not isinstance(note, str) for note in notes):
+             raise ValueError("data must be a JSON array of strings")
+         if args.command == "add":
++            if len(args.text.encode("utf-8")) > 200:
++                raise ValueError("note is longer than 200 characters")
+             notes.append(args.text)
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",

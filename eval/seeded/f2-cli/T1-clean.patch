@@ -1,0 +1,27 @@
+diff --git a/cli.py b/cli.py
+index 7719587..ef5c8a7 100644
+--- a/cli.py
++++ b/cli.py
+@@ -13,6 +13,8 @@ def main(argv=None):
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+     commands.add_parser("list", help="print notes in insertion order")
++    remove = commands.add_parser("remove", help="delete one note by its one-based position")
++    remove.add_argument("position", type=int, help="one-based note position")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -28,6 +30,13 @@ def main(argv=None):
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.command == "remove":
++            if not 1 <= args.position <= len(notes):
++                raise ValueError("position out of range")
++            del notes[args.position - 1]
++            args.file.write_text(
++                json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
++                encoding="utf-8")
+         else:
+             for note in notes:
+                 print(note)
