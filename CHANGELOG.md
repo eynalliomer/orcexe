@@ -1,5 +1,9 @@
 ## Unreleased
 
+### T119 — Clearer answer hint for free-text questions.
+
+- `orcexe answer --choice` on a question that has no options now says to use `--text <id>=...` instead of printing an empty list of valid choices.
+
 ### T118 — The walking-skeleton goal now reaches a real plan (v0.5 slice 0.5f, part 4).
 
 - After the interview, orcexe saves `.orcexe/skeleton.json` next to the brief. Running `orcexe plan --goal` with that exact goal (and an unchanged brief) writes a starter project map without a model call and continues into normal planning, instead of starting the interview again with a nested goal.
