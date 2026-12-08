@@ -1,0 +1,62 @@
+{
+  "f4-001": {
+    "expected_answer": "JavaScript Object Notation.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc8259.html#section-1"
+    ]
+  },
+  "f4-002": {
+    "expected_answer": "404.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.5"
+    ]
+  },
+  "f4-003": {
+    "expected_answer": "201.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.2"
+    ]
+  },
+  "f4-004": {
+    "expected_answer": "Uniform Resource Identifier.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc3986.html#section-1"
+    ]
+  },
+  "f4-005": {
+    "expected_answer": "One to four octets.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc3629.html#section-3"
+    ]
+  },
+  "f4-006": {
+    "expected_answer": "Port 53 for both TCP and UDP.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2"
+    ]
+  },
+  "f4-007": {
+    "expected_answer": "443.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc6455.html#section-3"
+    ]
+  },
+  "f4-008": {
+    "expected_answer": "Network Time Protocol.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc5905.html#section-1"
+    ]
+  },
+  "f4-009": {
+    "expected_answer": "Six bits.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc4648.html#section-4"
+    ]
+  },
+  "f4-010": {
+    "expected_answer": "128 bits.",
+    "accepted_source_urls": [
+      "https://www.rfc-editor.org/rfc/rfc8200.html#section-1"
+    ]
+  }
+}
