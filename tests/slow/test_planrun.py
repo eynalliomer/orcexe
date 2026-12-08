@@ -43,7 +43,8 @@ class SlowPlanRunTests(PlanRunTests):
                 self.requests.clear()
                 code, result, _ = self.invoke_plan()
                 self.assertEqual((code, result['tasks'][0]['state']), (1, failure), result)
-                self.assertEqual(result['tasks'][1], dict(task_id='T2', state='blocked', reason='dependency_failed', attempts=0))
+                self.assertEqual(result['tasks'][1], dict(task_id='T2', state='blocked', reason='dependency_failed', attempts=0,
+                                                             l1_basis=None))
                 self.assertEqual([r.task for r in self.requests], ['T1'] * (3 if failure == 'exhausted' else 1) + ['T3'])
 
 

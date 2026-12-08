@@ -40,7 +40,7 @@ class SlowTaskTests(TaskTests):
     def test_inside_allow_risk_touch_is_terminal_before_all_gates(self):
         cases = [('src/auth/new.py', {}, None, ['src/**', 'tests/**']),
                  ('src/private/new.py', {'do_not_touch': [{'path_glob': '**/*private*'}]}, None, ['src/**', 'tests/**']),
-                 ('src/private/new.py', {}, 'version: 1\nrisky_paths: [**/*private*]\n', ['src/**', 'tests/**']),
+                 ('src/private/new.py', {}, 'version: 1\nrisky_paths: ["**/*private*"]\n', ['src/**', 'tests/**']),
                  ('src/new.py', {}, 'version: 1\nrisky_paths: [src/new.py]\n', ['src/**', 'tests/**']),
                  ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'auth'}]}, None, ['src/**', 'tests/**']),
                  ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'payment'}]}, None, ['src/**', 'tests/**']),
