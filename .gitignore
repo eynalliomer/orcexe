@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 *.bak
 tests/.durations.json
+
+# test runner scratch dirs
+tests/.runner-*/
