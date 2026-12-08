@@ -187,6 +187,11 @@ class SlowPlanCLI(PlanCLI):
         self.assertFalse((self.state / 'decisions.jsonl').exists())
 
 
+    def reproposed(self):
+        # T91 reuses a saved plan for an identical goal; drop it so the changed manager output is planned.
+        (self.state / 'plan.json').unlink(missing_ok=True)
+        return self.proposed()
+
     def test_map_and_plan_publications_are_independent(self):
         outputs = dict((name, 'old ' + name) for name in ('project-map.md', 'history.md', 'direction.md'))
         outputs['project-map.json'] = json.dumps(self.value)
@@ -219,7 +224,7 @@ class SlowPlanCLI(PlanCLI):
             self.assertEqual(self.snapshot(), before)
         self.final.write_text('```json\n' + json.dumps(manager([task(
             files={'allow': ['src/\u200bapp.py', 'tests/test_app.py']})])) + '\n```')
-        result = self.proposed()
+        result = self.reproposed()
         self.assertEqual(result['tasks'][0]['files']['allow'], ['src/app.py', 'tests/test_app.py'])
         markdown = (self.state / 'plan.md').read_text()
         for expected in ('Allowed files', 'Size', 'Parallel', 'src/app.py', '| S | false |'):
@@ -238,9 +243,9 @@ class SlowPlanCLI(PlanCLI):
         # A source comment task that remains fast needs no test path.
         self.final.write_text(json.dumps(manager([task(goal='Add a comment to src/app.py',
                                                        files={'allow': ['src/app.py']})])))
-        self.assertEqual(self.proposed()['tasks'][0]['lane'], 'fast')
+        self.assertEqual(self.reproposed()['tasks'][0]['lane'], 'fast')
         self.final.write_text(json.dumps(manager([task(lane='standard', files={'allow': ['docs/*.md']})])))
-        self.assertEqual(self.proposed()['tasks'][0]['lane'], 'standard')
+        self.assertEqual(self.reproposed()['tasks'][0]['lane'], 'standard')
 
 
     def test_local_risk_map_matches_do_words_and_paths_and_is_rechecked(self):
@@ -250,7 +255,7 @@ class SlowPlanCLI(PlanCLI):
         for candidate, signal in [(task(goal='Update ledger'), 'risk_word:ledger'),
                                   (task(files={'allow': ['shop/E\u0301TAGE.py', 'tests/test_shop.py']}), 'risk_path:Shop/Étage.py')]:
             self.final.write_text(json.dumps(manager([candidate])))
-            result = self.proposed()
+            result = self.reproposed()
             self.assertEqual(result['tasks'][0]['lane'], 'risky')
             self.assertIn('cli:' + signal, result['tasks'][0]['lane_basis'])
             if 'ledger' in candidate['goal']:

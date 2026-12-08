@@ -310,8 +310,10 @@ class PlanCLI(GitFixture):
 
     def proposed(self):
         code, out, err = self.invoke('--goal', 'Fix 1 typo in README.md')
-        self.assertEqual((code, err), (0, ''), out)
-        return json.loads(out)
+        result = json.loads(out)
+        # T91: re-proposing an identical goal reuses the saved plan and says so.
+        self.assertIn((code, err), ((0, ''), (0, 'already_proposed: ' + result['plan_id'] + '\n')), out)
+        return result
 
     def model_calls(self):
         return [v for v in fsio.read_jsonl(self.calls) if v['model_call']] if self.calls.exists() else []
