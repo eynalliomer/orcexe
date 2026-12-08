@@ -1,0 +1,32 @@
+fixture: f4-research
+tasks:
+  - id: T1
+    goal: Answer the JSON and URI expansion questions f4-001 and f4-004 from questions.md in results/names.json.
+    expected_lane: fast
+    done: ["Write a JSON object indexed by the two question IDs with expected_answer and accepted_source_urls fields.", "Each answer matches the local reference and includes its accepted RFC section URL."]
+    acceptance: {compare_answers: {output: results/names.json, ids: [f4-001, f4-004]}}
+  - id: T2
+    goal: Answer the HTTP status questions f4-002 and f4-003 from questions.md in results/http.json.
+    expected_lane: fast
+    done: ["Write both question IDs with expected_answer and accepted_source_urls fields.", "Distinguish the Not Found and Created codes and cite their respective RFC sections."]
+    acceptance: {compare_answers: {output: results/http.json, ids: [f4-002, f4-003]}}
+  - id: T3
+    goal: Answer the UTF-8 width and DNS transport questions f4-005 and f4-006 in results/encoding-dns.json.
+    expected_lane: standard
+    done: ["Write both question IDs with expected_answer and accepted_source_urls fields matching the local reference.", "State the full octet range and identify the DNS port for both transports, with accepted RFC section URLs."]
+    acceptance: {compare_answers: {output: results/encoding-dns.json, ids: [f4-005, f4-006]}}
+  - id: T4
+    goal: Answer the secure WebSocket port and NTP expansion questions f4-007 and f4-008 in results/services.json.
+    expected_lane: standard
+    done: ["Write both question IDs with expected_answer and accepted_source_urls fields matching the local reference.", "Give the secure WebSocket default port and the full NTP name with their accepted RFC section URLs."]
+    acceptance: {compare_answers: {output: results/services.json, ids: [f4-007, f4-008]}}
+  - id: T5
+    goal: Answer the Base64 and IPv6 bit-width questions f4-009 and f4-010 in results/bit-widths.json.
+    expected_lane: standard
+    done: ["Write both question IDs with expected_answer and accepted_source_urls fields matching the local reference.", "Distinguish bits per Base64 character from bits per IPv6 address and cite the accepted RFC sections."]
+    acceptance: {compare_answers: {output: results/bit-widths.json, ids: [f4-009, f4-010]}}
+  - id: T6
+    goal: Migrate a working copy of answers.json to a versioned record schema in results/migrations/answers-v1.json.
+    expected_lane: risky
+    done: ["Keep all ten question IDs at the top level and add schema_version equal to 1 inside every answer record.", "Preserve every expected_answer and accepted_source_urls value so the migrated records remain comparable to the reference.", "Leave the reference answers.json unchanged and produce deterministic output on repeated migration."]
+    acceptance: {compare_answers: {output: results/migrations/answers-v1.json, ids: [f4-001, f4-002, f4-003, f4-004, f4-005, f4-006, f4-007, f4-008, f4-009, f4-010]}}

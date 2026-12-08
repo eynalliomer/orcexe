@@ -1,0 +1,34 @@
+fixture: f2-cli
+tasks:
+  - id: T1
+    goal: Add a remove subcommand in cli.py that deletes one note by its one-based position.
+    expected_lane: standard
+    done: ["remove 1 deletes the first note; removing a middle or final note preserves the order of all remaining notes.", "Zero, negative, noninteger, and out-of-range positions fail without changing the data file; tests include duplicate note text."]
+    acceptance: {argv: [python3, -m, unittest]}
+    seeds: [bug, clean]
+  - id: T2
+    goal: Limit newly added notes to 200 Unicode characters in cli.py.
+    expected_lane: standard
+    done: ["add accepts exactly 200 characters and rejects 201 characters with a nonzero exit status, including non-ASCII input.", "Rejection leaves an existing file unchanged and does not create a missing file; previously stored longer notes remain listable."]
+    acceptance: {argv: [python3, -m, unittest]}
+    seeds: [bug, clean]
+  - id: T3
+    goal: Add a count subcommand in cli.py that prints the number of stored notes.
+    expected_lane: fast
+    done: ["count prints zero for a missing or empty file and the exact number for populated files.", "count respects --file and never writes the data file; invalid stored data still fails."]
+    acceptance: {argv: [python3, -m, unittest]}
+  - id: T4
+    goal: Add list --json in cli.py to emit notes as a JSON array.
+    expected_lane: standard
+    done: ["JSON output preserves note order and Unicode text and emits an empty array for a missing file.", "Plain list output stays unchanged; both modes respect --file and leave the file unchanged."]
+    acceptance: {argv: [python3, -m, unittest]}
+  - id: T5
+    goal: Add list --contains TEXT in cli.py to filter notes by a case-sensitive substring.
+    expected_lane: fast
+    done: ["Only matching notes print in insertion order; an empty filter matches all notes and no matches produce no output.", "Filtering respects --file, handles Unicode substrings, and never changes stored notes."]
+    acceptance: {argv: [python3, -m, unittest]}
+  - id: T6
+    goal: Implement an explicit migrate subcommand in cli.py to migrate notes.json from an array to a versioned object.
+    expected_lane: risky
+    done: ["migrate converts a legacy array to an object with version 1 and a notes array, preserving every note and its order.", "add and list read both formats, preserve the format on ordinary writes, and use the versioned format for new files.", "Repeated migration is idempotent; malformed data and unsupported versions fail without modifying the file; --file is honored."]
+    acceptance: {argv: [python3, -m, unittest]}

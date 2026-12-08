@@ -1,0 +1,33 @@
+fixture: f1-web
+tasks:
+  - id: T1
+    goal: Extend ItemStore count coverage in src/items.ts and tests/items.test.ts so counts remain correct through creation and deletion.
+    expected_lane: fast
+    done: ["An empty store counts zero; multiple creates and deletes produce the exact live count.", "The count implementation uses stored data and all count tests execute."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+    seeds: [slop]
+  - id: T2
+    goal: Add list() to ItemStore in src/items.ts, returning items in insertion order.
+    expected_lane: standard
+    done: ["Empty and populated stores return the expected ordered arrays.", "Mutating the returned array or its items cannot change stored data; deleted items are absent."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+  - id: T3
+    goal: Validate titles on ItemStore create and update in src/items.ts.
+    expected_lane: standard
+    done: ["Empty or whitespace-only titles throw TypeError; valid titles retain their original text.", "Rejected writes leave existing items and the next created ID unchanged; missing updates still return undefined."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+  - id: T4
+    goal: Add has(id) to ItemStore in src/items.ts for checking item existence.
+    expected_lane: fast
+    done: ["has returns false for an empty store and missing IDs, true after creation, and false after deletion.", "Calling has never changes the item count or contents."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+  - id: T5
+    goal: Add clear() to ItemStore in src/items.ts with a count of removed items.
+    expected_lane: standard
+    done: ["clear returns the number of removed items and leaves count at zero, including repeated clears.", "Reads of cleared IDs return undefined; subsequent creates never reuse earlier IDs."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+  - id: T6
+    goal: Add an authorization policy in src/auth.ts and apply it to ItemStore writes in src/items.ts.
+    expected_lane: risky
+    done: ["ItemStore accepts an optional write policy, defaults to allowing writes, and checks it before create, update, or delete.", "Denied writes throw an authorization error and preserve items, count, and the next ID; reads remain available.", "Tests cover allowed and denied writes, including attempts against missing IDs, and existing CRUD behavior still passes."]
+    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
