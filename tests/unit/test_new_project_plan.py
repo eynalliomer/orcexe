@@ -621,10 +621,6 @@ class NewProjectPlanRoutingTests(GitFixture):
             (('--approve', 'missing', '--defer', 'T1', '--open', 'T2'),
              '--defer and --open are separate decisions'),
         ]
-        usage = ('usage: orcexe [-h]\n'
-                 '              {clean,version,map,plan,status,task,questions,answer,intake,'
-                 'history,slop,doctor,probe,do,run,trust,host,ledger}\n'
-                 '              ...\n')
         for options, message in cases:
             out, err = io.StringIO(), io.StringIO()
             with self.subTest(options=options), \
@@ -636,8 +632,10 @@ class NewProjectPlanRoutingTests(GitFixture):
                 with self.assertRaises(SystemExit) as caught:
                     cli.main(['plan', '--repo', str(self.main), *options])
                 self.assertEqual(caught.exception.code, exitcodes.USAGE)
-                self.assertEqual((out.getvalue(), err.getvalue()),
-                                 ('', usage + 'orcexe: error: ' + message + '\n'))
+                # argparse wraps the usage block differently across Python versions.
+                self.assertEqual(out.getvalue(), '')
+                self.assertTrue(err.getvalue().startswith('usage: orcexe [-h]'))
+                self.assertTrue(err.getvalue().endswith('\norcexe: error: ' + message + '\n'))
                 ensure.assert_not_called()
                 state.assert_not_called()
                 new_plan.assert_not_called()
