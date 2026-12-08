@@ -1,8 +1,9 @@
-"""Offline evaluation harness; executor and quota integrations follow in T4/T5.
+"""Evaluation harness driving the orcexe map/plan/answer/approve/run CLI.
 
 Run with --fixture f1-web --task T1 --executor codex [--seed slop].
-The executor seam returns a mapping with model, actual_lane, attempts,
+The integration returns a mapping with the observed model, actual_lane, attempts,
 l2_findings and worktree (the checkout to test). Unknown observations are None.
+Plan routing cannot force --executor, so runs record executor_selection_unsupported.
 --budget-pct is validated here; quota enforcement belongs to the T5 integration.
 """
 
@@ -35,9 +36,90 @@ RESULT_FIELDS = (
 )
 
 
+def _orcexe(repo, env, *arguments):
+    """Run this checkout's CLI with the caller's isolated environment."""
+    child_env = dict(env, PYTHONPATH=str(ROOT / "plugins" / "orcexe" / "src"))
+    return subprocess.run(["python3", "-m", "orcexe", *arguments],
+                          cwd=repo, env=child_env, shell=False, check=False,
+                          capture_output=True, text=True, timeout=TIMEOUT_S)
+
+
 def invoke_orcexe(repo, task, executor, env):
-    """Single patchable executor seam, implemented by the subsequent task."""
-    raise NotImplementedError("orcexe executor integration is not implemented")
+    """Drive CLI-owned state; executor is a request that plan cannot constrain.
+
+    Report the latest actual model per planned task, leaving mixed or unknown
+    models/lanes as None. Audit findings include all recorded attempts and calls.
+    """
+    directory = repo / ".orcexe"
+    _orcexe(repo, env, "map", "--json").check_returncode()
+    answered = set()
+    while True:
+        proposed = _orcexe(repo, env, "plan", "--goal", task["goal"], "--json")
+        if proposed.returncode == 0:
+            break
+        if (proposed.returncode != 2 or
+                "not_seen: questions_pending" not in proposed.stderr.splitlines()):
+            proposed.check_returncode()
+        form = _read_json(directory / "form.json")
+        if form["form_id"] in answered:
+            raise ValueError("orcexe repeated an answered form")
+        choices = []
+        for question in form["questions"]:
+            recommended = [index for index, option in enumerate(question["options"])
+                           if option.get("recommended") is True]
+            if len(recommended) != 1:
+                raise ValueError("orcexe question has no unique recommended option")
+            choices.extend(("--choice", question["id"] + "=" + str(recommended[0])))
+        _orcexe(repo, env, "answer", "--form", form["form_id"],
+                *choices, "--json").check_returncode()
+        answered.add(form["form_id"])
+
+    plan = _read_json(directory / "plan.json")
+    identifier = plan["plan_id"]
+    _orcexe(repo, env, "plan", "--approve", identifier, "--json").check_returncode()
+    completed = _orcexe(repo, env, "plan", "--run", identifier, "--json")
+    # A partial plan is exit 1 and still contains useful task observations.
+    if completed.returncode not in (0, 1):
+        completed.check_returncode()
+    outcome = json.loads(completed.stdout, object_pairs_hook=_unique_object)
+    plan = _read_json(directory / "plan.json")
+    planned = {item["id"]: item for item in plan["tasks"]}
+    lanes = {item.get("lane") for item in planned.values()}
+    counts = {item["task_id"]: item.get("attempts") for item in outcome["tasks"]}
+    attempts = [counts.get(identifier) for identifier in planned]
+    observed = dict(model=None, actual_lane=next(iter(lanes)) if len(lanes) == 1 else None,
+                    attempts=sum(attempts) if attempts and all(
+                        type(count) is int for count in attempts) else None,
+                    l2_findings=None, worktree=None, error="executor_selection_unsupported")
+    models = {}
+    for contract_path in sorted((directory / "runs").glob("*/contract.lite.json")):
+        contract = _read_json(contract_path)
+        if contract.get("plan_id") != plan["plan_id"] or contract.get("task_id") not in planned:
+            continue
+        attempt_dirs = sorted(
+            (path for path in contract_path.parent.glob("attempt-*")
+             if path.is_dir() and path.name[8:].isdigit()),
+            key=lambda path: int(path.name[8:]))
+        for attempt_dir in attempt_dirs:
+            receipt = attempt_dir / "result.json"
+            models[contract["task_id"]] = None
+            if receipt.is_file():
+                models[contract["task_id"]] = _read_json(receipt).get("model_actual")
+            for audit_path in sorted(attempt_dir.glob("audit*/audit.json")):
+                findings = _read_json(audit_path).get("findings")
+                if findings is not None:
+                    if observed["l2_findings"] is None:
+                        observed["l2_findings"] = []
+                    observed["l2_findings"].extend(findings)
+    actuals = {models.get(identifier) for identifier in planned}
+    if len(actuals) == 1:
+        observed["model"] = next(iter(actuals))
+    landing = outcome.get("land") or {}
+    if landing.get("ref"):
+        checkout = repo.parent / "accepted"
+        _git(repo, env, "worktree", "add", "--detach", "--", str(checkout), landing["ref"])
+        observed["worktree"] = checkout
+    return observed
 
 
 def read_quota(executor):
@@ -214,6 +296,7 @@ def run_once(args):
                 _git(repo, env, "add", "--all")
                 _git(repo, env, "commit", "-m", "Eval seed: " + args.seed)
             observed = invoke_orcexe(repo, args.task_spec, args.executor, env)
+            result["error"] = observed.get("error")
             for field in ("model", "actual_lane", "attempts"):
                 result[field] = observed.get(field)
             if args.seed:

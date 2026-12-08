@@ -346,5 +346,262 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertIn("eval/results/", (ROOT / ".gitignore").read_text().splitlines())
 
 
+class EvalOrcexeIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        temporary_directory = tempfile.TemporaryDirectory
+        self.temporary = temporary_directory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.home = self.directory / "real-home"
+        self.home.mkdir()
+        self.marker = self.home / ".gitconfig"
+        self.marker.write_text("untouched\n")
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.dict(os.environ, {"PATH": os.environ.get("PATH", os.defpath),
+                                    "HOME": str(self.home)}, clear=True).start()
+
+        def temporary(*args, **kwargs):
+            return temporary_directory(*args, dir=self.directory, **kwargs)
+
+        mock.patch.object(HARNESS.tempfile, "TemporaryDirectory", side_effect=temporary).start()
+        mock.patch.object(HARNESS, "read_quota", return_value=None).start()
+        self.child_patch = mock.patch.object(HARNESS, "_orcexe", side_effect=self.fake_child)
+        self.child = self.child_patch.start()
+        self.accept = mock.patch.object(HARNESS, "run_acceptance", side_effect=self.accept_checkout).start()
+        self.calls = []
+        self.repos = []
+        self.answers = 0
+        self.with_observations = True
+        self.seeded = False
+        self.run_code = 0
+        self.findings = [{"severity": "P2", "rule": "fixture-finding"}]
+
+    def write_json(self, path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+    def fake_child(self, repo, env, *arguments):
+        self.calls.append(arguments)
+        self.repos.append(repo)
+        self.assertIn(self.directory.resolve(), repo.resolve().parents)
+        self.assertIn(repo.parent.resolve(), Path(env["HOME"]).resolve().parents)
+        self.assertEqual(Path(env["GIT_CONFIG_GLOBAL"]).parent, repo.parent)
+        directory = repo / ".orcexe"
+        stdout, stderr, code = "{}", "", 0
+        if arguments == ("map", "--json"):
+            self.write_json(directory / "project-map.json", {})
+        elif arguments[:2] == ("plan", "--goal"):
+            if self.answers < 2:
+                form = {"form_id": "form-" + str(self.answers), "questions": [
+                    {"id": "q1-" + str(self.answers), "options": [{"label": "other", "recommended": False},
+                                               {"label": "chosen", "recommended": True}]},
+                    {"id": "q2-" + str(self.answers), "options": [{"label": "chosen", "recommended": True}]}]}
+                self.write_json(directory / "form.json", form)
+                stderr, code = "not_seen: questions_pending\n", 2
+            else:
+                self.write_json(directory / "plan.json", {
+                    "plan_id": "plan-eval", "tasks": [{"id": "generated-T2", "lane": "risky",
+                                                       "route": {"model": "requested-model"}}]})
+        elif arguments[0] == "answer":
+            self.assertEqual(arguments, ("answer", "--form", "form-" + str(self.answers),
+                                         "--choice", "q1-" + str(self.answers) + "=1",
+                                         "--choice", "q2-" + str(self.answers) + "=0", "--json"))
+            self.answers += 1
+        elif arguments == ("plan", "--approve", "plan-eval", "--json"):
+            pass
+        elif arguments == ("plan", "--run", "plan-eval", "--json"):
+            if self.seeded:
+                self.assertIn("return 0;", (repo / "src/items.ts").read_text())
+                self.assertIn("test.skip(", (repo / "tests/items.test.ts").read_text())
+                count = HARNESS._git(repo, env, "rev-list", "--count", "HEAD")
+                self.assertEqual(count.stdout.strip(), "2")
+            outcome = {"tasks": [{"task_id": "generated-T2"}], "land": None}
+            if self.with_observations:
+                outcome["tasks"][0].update(state="accepted", attempts=2)
+                run = directory / "runs/task-offline"
+                self.write_json(run / "contract.lite.json", {
+                    "plan_id": "plan-eval", "task_id": "generated-T2"})
+                self.write_json(run / "attempt-1/result.json", {"model_actual": "first-model"})
+                self.write_json(run / "attempt-2/result.json", {"model_actual": "observed-model"})
+                self.write_json(run / "attempt-2/l1/result.json", {"model_actual": "evaluator-model"})
+                self.write_json(run / "attempt-1/audit/audit.json", {"findings": self.findings})
+                self.write_json(run / "attempt-1/audit-2/audit.json", {"findings": []})
+                self.write_json(run / "attempt-2/audit/audit.json", {"findings": []})
+                self.write_json(directory / "runs/unrelated/contract.lite.json", {
+                    "plan_id": "other-plan", "task_id": "generated-T2"})
+                self.write_json(directory / "runs/unrelated/attempt-3/result.json", {
+                    "model_actual": "unrelated-model"})
+                checkout = repo.parent / "executor-checkout"
+                HARNESS._git(repo, env, "worktree", "add", "--detach", str(checkout), "HEAD")
+                (checkout / "landing-probe.txt").write_text("executor result\n")
+                HARNESS._git(checkout, env, "add", "landing-probe.txt")
+                HARNESS._git(checkout, env, "commit", "-m", "Fake executor result")
+                commit = HARNESS._git(checkout, env, "rev-parse", "HEAD").stdout.strip()
+                ref = "refs/orcexe/plans/plan-eval"
+                HARNESS._git(repo, env, "update-ref", ref, commit)
+                outcome["land"] = {"ref": ref}
+            stdout, code = json.dumps(outcome), self.run_code
+        else:
+            self.fail("unexpected orcexe command: " + repr(arguments))
+        return subprocess.CompletedProcess(arguments, code, stdout, stderr)
+
+    def accept_checkout(self, repo, task, env, reference):
+        self.assertEqual(repo.name, "accepted")
+        self.assertEqual((repo / "landing-probe.txt").read_text(), "executor result\n")
+        self.assertFalse((repo.parent / "repo/landing-probe.txt").exists())
+        return True
+
+    def run_fixture(self, fixture="f1-web", seed=None):
+        self.out = self.directory / fixture / "results"
+        argv = ["--fixture", fixture, "--task", "T1", "--executor", "codex",
+                "--out", str(self.out)]
+        if seed:
+            argv.extend(("--seed", seed))
+        self.assertEqual(HARNESS.main(argv), 1)
+        files = list(self.out.glob("*.jsonl"))
+        self.assertEqual(len(files), 1)
+        raw = files[0].read_text()
+        self.assertTrue(raw.endswith("\n"))
+        self.assertEqual(len(raw.splitlines()), 1)
+        result = json.loads(raw)
+        self.assertEqual(set(result), FIELDS)
+        self.assertEqual(result["error"], "executor_selection_unsupported")
+        self.assertEqual(result["actual_lane"], "risky")
+        self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+        self.assertEqual(list(self.home.iterdir()), [self.marker])
+        self.assertEqual(self.marker.read_text(), "untouched\n")
+        return result
+
+    def test_each_fixture_runs_cli_and_writes_one_observed_result(self):
+        for fixture in HARNESS.FIXTURES:
+            with self.subTest(fixture=fixture):
+                self.calls, self.answers = [], 0
+                result = self.run_fixture(fixture)
+                self.assertEqual(result["model"], "observed-model")
+                self.assertEqual(result["attempts"], 2)
+                self.assertIs(result["accepted"], True)
+                self.assertIsNone(result["l2_findings"])
+                goal = HARNESS.parse_args(["--fixture", fixture, "--task", "T1",
+                                           "--executor", "codex"]).task_spec["goal"]
+                self.assertEqual([call[0] for call in self.calls],
+                                 ["map", "plan", "answer", "plan", "answer", "plan", "plan", "plan"])
+                self.assertEqual(self.calls[1], ("plan", "--goal", goal, "--json"))
+
+    def test_seed_precedes_executor_and_records_audit_findings_on_partial_run(self):
+        self.seeded, self.run_code = True, 1
+        result = self.run_fixture(seed="slop")
+        self.assertEqual(result["seed"], "slop")
+        self.assertEqual(result["l2_findings"], self.findings)
+        self.assertEqual(result["attempts"], 2)
+        self.assertIs(result["accepted"], True)
+
+    def test_unknown_observations_stay_none(self):
+        self.with_observations = False
+        self.accept.side_effect = None
+        self.accept.return_value = False
+        result = self.run_fixture()
+        for field in ("model", "attempts", "l2_findings"):
+            self.assertIsNone(result[field])
+        self.assertEqual(self.accept.call_args.args[0].name, "repo")
+
+    def test_cli_transport_bounds_call_and_sets_only_checkout_pythonpath(self):
+        self.child_patch.stop()
+        repo = self.directory / "repo"
+        env = {"HOME": str(self.home), "PYTHONPATH": "unrelated-path"}
+        original = dict(env)
+        with mock.patch.object(HARNESS.subprocess, "run", return_value=
+                               subprocess.CompletedProcess([], 2, "", "failure")) as child:
+            result = HARNESS._orcexe(repo, env, "plan", "--goal", "literal;$()", "--json")
+        self.assertEqual(env, original)
+        child.assert_called_once_with(
+            ["python3", "-m", "orcexe", "plan", "--goal", "literal;$()", "--json"],
+            cwd=repo, env=dict(env, PYTHONPATH=str(ROOT / "plugins/orcexe/src")),
+            shell=False, check=False, capture_output=True, text=True, timeout=HARNESS.TIMEOUT_S)
+        self.assertEqual(result.returncode, 2)
+
+    def test_forms_without_recommendations_or_without_progress_fail(self):
+        for mode in ("no recommendation", "repeat form"):
+            with self.subTest(mode=mode):
+                self.answers = 0
+
+                def pending(repo, env, *arguments):
+                    if mode == "repeat form" and arguments[0] == "plan":
+                        self.answers = 0
+                    result = self.fake_child(repo, env, *arguments)
+                    if mode == "no recommendation" and result.returncode == 2:
+                        path = repo / ".orcexe/form.json"
+                        form = json.loads(path.read_text())
+                        form["questions"][0]["options"][1]["recommended"] = False
+                        self.write_json(path, form)
+                    return result
+
+                self.child.side_effect = pending
+                result = HARNESS.run_once(HARNESS.parse_args([
+                    "--fixture", "f1-web", "--task", "T1", "--executor", "codex"]))
+                self.assertIn("ValueError:", result["error"])
+                self.assertIn("recommended" if mode == "no recommendation" else "repeated",
+                              result["error"])
+        self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+    def test_failed_cli_commands_stop_instead_of_becoming_selection_errors(self):
+        for command in ("map", "--goal", "answer", "--approve", "--run"):
+            with self.subTest(command=command):
+                self.answers = 0
+
+                def fail(repo, env, *arguments):
+                    if command in arguments:
+                        return subprocess.CompletedProcess(arguments, 2, "", "offline refusal")
+                    return self.fake_child(repo, env, *arguments)
+
+                self.child.side_effect = fail
+                result = HARNESS.run_once(HARNESS.parse_args([
+                    "--fixture", "f1-web", "--task", "T1", "--executor", "cursor"]))
+                self.assertTrue(result["error"].startswith("CalledProcessError:"))
+                self.assertIsNone(result["accepted"])
+        self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+    def test_absent_receipts_and_landing_leave_worktree_unknown(self):
+        directory = self.directory / "isolated"
+        directory.mkdir()
+        repo = directory / "repo"
+        repo.mkdir()
+        env = HARNESS._isolated_env(directory)
+        self.with_observations = False
+        observed = HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "claude", env)
+        self.assertEqual(observed, {"model": None, "actual_lane": "risky", "attempts": None,
+                                    "l2_findings": None, "worktree": None,
+                                    "error": "executor_selection_unsupported"})
+
+    def test_latest_unknown_model_does_not_fall_back_to_an_earlier_or_requested_model(self):
+        def unknown(repo, env, *arguments):
+            result = self.fake_child(repo, env, *arguments)
+            if "--run" in arguments:
+                run = repo / ".orcexe/runs/task-offline"
+                self.write_json(run / "attempt-10/result.json", {
+                    "model_actual": None, "model_requested": "requested-model"})
+            return result
+
+        self.child.side_effect = unknown
+        result = self.run_fixture()
+        self.assertIsNone(result["model"])
+
+    def test_cli_exceptions_and_acceptance_errors_override_selection_error(self):
+        for failure in (subprocess.TimeoutExpired(["python3"], HARNESS.TIMEOUT_S),
+                        OSError("offline child unavailable"),
+                        subprocess.CalledProcessError(2, ["python3"])):
+            with self.subTest(failure=type(failure).__name__):
+                self.child.side_effect = failure
+                result = HARNESS.run_once(HARNESS.parse_args([
+                    "--fixture", "f1-web", "--task", "T1", "--executor", "codex"]))
+                self.assertTrue(result["error"].startswith(type(failure).__name__ + ":"))
+                self.assertIsNone(result["accepted"])
+        self.child.side_effect = self.fake_child
+        self.accept.side_effect = ValueError("acceptance failed")
+        result = HARNESS.run_once(HARNESS.parse_args([
+            "--fixture", "f1-web", "--task", "T1", "--executor", "claude"]))
+        self.assertEqual(result["error"], "ValueError: acceptance failed")
+        self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
+
+
 if __name__ == "__main__":
     unittest.main()
