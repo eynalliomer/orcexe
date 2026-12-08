@@ -518,6 +518,22 @@ class NewProjectPlanRoutingTests(GitFixture):
         new_plan.assert_called_once()
         plan.assert_not_called()
 
+    def test_continue_sentinel_falls_through_to_existing_plan(self):
+        self.commit('README.md')
+
+        def publish(args):
+            self.assertEqual(args.goal, 'skeleton goal')
+            print('planned')
+            return exitcodes.OK
+
+        with mock.patch.object(newproject, 'plan_new_project',
+                               return_value=newproject.CONTINUE_TO_PLAN) as new_plan, \
+                mock.patch.object(planning, 'plan_command', side_effect=publish) as plan:
+            self.assertEqual(self.invoke('--goal', 'skeleton goal'),
+                             (exitcodes.OK, 'planned\n', ''))
+        new_plan.assert_called_once()
+        plan.assert_called_once()
+
     def test_committed_source_reaches_existing_plan_with_unchanged_arguments(self):
         self.commit('README.md', 'src/app.py')
         head = self.git_run(self.main, 'rev-parse', 'HEAD')

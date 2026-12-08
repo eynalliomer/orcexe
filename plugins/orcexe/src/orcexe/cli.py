@@ -421,8 +421,10 @@ def main(argv=None):
                 path = Path(args.repo) if args.repo else Path.cwd()
                 try:
                     if newproject.project_state(path) == "new":
-                        return newproject.plan_new_project(path, args.goal,
-                                                           out=sys.stdout, err=sys.stderr)
+                        result = newproject.plan_new_project(path, args.goal,
+                                                             out=sys.stdout, err=sys.stderr)
+                        if result is not newproject.CONTINUE_TO_PLAN:
+                            return result
                 except intake.IntakeError as error:
                     print(error, file=sys.stderr)
                     return exitcodes.FAIL
