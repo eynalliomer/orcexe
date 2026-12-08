@@ -19,6 +19,8 @@ concurrency:
 
 env:
   PYTHONDONTWRITEBYTECODE: '1'
+  # Shared runners are ~5x slower than a local Mac on the CPU budgets (0.55s vs 0.09s, 2026-12-07).
+  ORCEXE_TEST_TIME_SCALE: '3'
 
 jobs:
   slow:
