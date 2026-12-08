@@ -8,3 +8,4 @@ tests/.durations.json
 
 # test runner scratch dirs
 tests/.runner-*/
+eval/results/

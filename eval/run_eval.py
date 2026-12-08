@@ -1,0 +1,252 @@
+"""Offline evaluation harness; executor and quota integrations follow in T4/T5.
+
+Run with --fixture f1-web --task T1 --executor codex [--seed slop].
+The executor seam returns a mapping with model, actual_lane, attempts,
+l2_findings and worktree (the checkout to test). Unknown observations are None.
+--budget-pct is validated here; quota enforcement belongs to the T5 integration.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import glob
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EVAL_DIR = ROOT / "eval"
+sys.path.insert(0, str(ROOT / "plugins" / "orcexe" / "src"))
+from orcexe.miniyaml import load_path
+
+
+FIXTURES = ("f1-web", "f2-cli", "f4-research")
+TIMEOUT_S = 60
+RESULT_FIELDS = (
+    "fixture", "task", "executor", "model", "seed", "expected_lane",
+    "actual_lane", "accepted", "attempts", "duration_s",
+    "quota_used_pct_before", "quota_used_pct_after", "l2_findings", "error",
+)
+
+
+def invoke_orcexe(repo, task, executor, env):
+    """Single patchable executor seam, implemented by the subsequent task."""
+    raise NotImplementedError("orcexe executor integration is not implemented")
+
+
+def read_quota(executor):
+    """Return used quota percent, or None when unavailable (T5 integration)."""
+    return None
+
+
+def _positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise ValueError("must be positive")
+    return number
+
+
+def _percentage(value):
+    number = float(value)
+    if not math.isfinite(number) or not 0 < number <= 100:
+        raise ValueError("must be in (0, 100]")
+    return number
+
+
+def _unique_object(pairs):
+    result = {}
+    for field, value in pairs:
+        if field in result:
+            raise ValueError("duplicate JSON member: " + field)
+        result[field] = value
+    return result
+
+
+def _read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"),
+                      object_pairs_hook=_unique_object)
+
+
+def parse_args(argv=None):
+    """Validate all input before creating directories or invoking children."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", required=True, choices=FIXTURES)
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--executor", required=True, choices=("codex", "claude", "cursor"))
+    parser.add_argument("--repeat", type=_positive_int, default=1)
+    parser.add_argument("--budget-pct", type=_percentage, default=100.0)
+    parser.add_argument("--seed", choices=("slop", "bug", "clean"))
+    parser.add_argument("--out", type=Path, default=EVAL_DIR / "results")
+    args = parser.parse_args(argv)
+    try:
+        catalog = load_path(EVAL_DIR / "tasks" / (args.fixture + ".yaml"))
+        if catalog["fixture"] != args.fixture:
+            raise ValueError("catalog fixture mismatch")
+        matches = [task for task in catalog["tasks"] if task["id"] == args.task]
+        if len(matches) != 1:
+            raise ValueError("unknown or duplicate task: " + args.task)
+        args.task_spec = matches[0]
+        args.fixture_path = EVAL_DIR / "fixtures" / args.fixture
+        if not args.fixture_path.is_dir():
+            raise ValueError("fixture directory is missing")
+        args.seed_path = None
+        if args.seed:
+            if args.seed not in args.task_spec.get("seeds", []):
+                raise ValueError("task does not declare this seed")
+            filename = ("slop.patch" if args.seed == "slop" else
+                        args.task + "-" + args.seed + ".patch")
+            args.seed_path = EVAL_DIR / "seeded" / args.fixture / filename
+            if not args.seed_path.is_file():
+                raise ValueError("seed patch is missing: " + filename)
+        acceptance = args.task_spec["acceptance"]
+        args.reference = None
+        if set(acceptance) == {"argv"}:
+            command = acceptance["argv"]
+            if (not isinstance(command, list) or not command or
+                    any(not isinstance(arg, str) or not arg.strip() or "\0" in arg
+                        for arg in command)):
+                raise ValueError("acceptance argv must be a nonempty string list")
+        elif set(acceptance) == {"compare_answers"}:
+            comparison = acceptance["compare_answers"]
+            output = Path(comparison["output"])
+            if output.is_absolute() or ".." in output.parts:
+                raise ValueError("answer output must be relative to the checkout")
+            # Snapshot the pristine reference before an executor can edit its copy.
+            args.reference = _read_json(args.fixture_path / "answers.json")
+            if not comparison["ids"] or any(
+                    identifier not in args.reference for identifier in comparison["ids"]):
+                raise ValueError("unknown answer identifier")
+        else:
+            raise ValueError("unsupported acceptance check")
+        args.out = args.out.resolve()
+        for parent in (args.out,) + tuple(args.out.parents):
+            if parent.exists() and not parent.is_dir():
+                raise ValueError("output path has a non-directory component")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.error(str(exc))
+    return args
+
+
+def _isolated_env(directory):
+    # Discard inherited Git overrides, including injected config and repository
+    # paths. All Git identity/configuration and HOME writes stay in the temp dir.
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith("GIT_")}
+    home = directory / "home"
+    home.mkdir()
+    config = directory / "gitconfig"
+    config.write_text("", encoding="utf-8")
+    templates = directory / "templates"
+    templates.mkdir()
+    email = "eval" + chr(64) + "example.invalid"
+    env.update({
+        "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+        "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TEMPLATE_DIR": str(templates),
+        "GIT_AUTHOR_NAME": "Eval", "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": "Eval", "GIT_COMMITTER_EMAIL": email,
+        "GIT_TERMINAL_PROMPT": "0", "ORCEXE_LOAD_MAX": "0",
+    })
+    return env
+
+
+def _git(repo, env, *arguments):
+    return subprocess.run(["git", *arguments], cwd=repo, env=env,
+                          shell=False, check=True, capture_output=True,
+                          text=True, timeout=TIMEOUT_S)
+
+
+def run_acceptance(repo, task, env, reference):
+    """Check a checkout without a shell, using the pristine research reference."""
+    acceptance = task["acceptance"]
+    if "argv" in acceptance:
+        command = []
+        for argument in acceptance["argv"]:
+            if glob.has_magic(argument):
+                matches = sorted(glob.glob(str(repo / argument)))
+                if not matches:
+                    raise ValueError("acceptance glob has no matches: " + argument)
+                command.extend(str(Path(match).relative_to(repo)) for match in matches)
+            else:
+                command.append(argument)
+        completed = subprocess.run(command, cwd=repo, env=env, shell=False,
+                                   capture_output=True, text=True, timeout=TIMEOUT_S)
+        return completed.returncode == 0
+    comparison = acceptance["compare_answers"]
+    answers = _read_json(repo / comparison["output"])
+    for identifier in comparison["ids"]:
+        answer = answers.get(identifier)
+        expected = reference[identifier]
+        if not isinstance(answer, dict):
+            return False
+        if answer.get("expected_answer") != expected["expected_answer"]:
+            return False
+        urls = answer.get("accepted_source_urls")
+        if (not isinstance(urls, list) or
+                not any(url in urls for url in expected["accepted_source_urls"])):
+            return False
+    return True
+
+
+def run_once(args):
+    result = dict.fromkeys(RESULT_FIELDS)
+    result.update(fixture=args.fixture, task=args.task, executor=args.executor,
+                  seed=args.seed, expected_lane=args.task_spec["expected_lane"])
+    started = time.monotonic()
+    try:
+        result["quota_used_pct_before"] = read_quota(args.executor)
+        with tempfile.TemporaryDirectory(prefix="orcexe-eval-") as temporary:
+            directory = Path(temporary)
+            env = _isolated_env(directory)
+            repo = directory / "repo"
+            shutil.copytree(args.fixture_path, repo)
+            _git(repo, env, "init")
+            _git(repo, env, "add", "--all")
+            _git(repo, env, "commit", "-m", "Eval fixture")
+            if args.seed_path is not None:
+                _git(repo, env, "apply", str(args.seed_path.resolve()))
+                _git(repo, env, "add", "--all")
+                _git(repo, env, "commit", "-m", "Eval seed: " + args.seed)
+            observed = invoke_orcexe(repo, args.task_spec, args.executor, env)
+            for field in ("model", "actual_lane", "attempts"):
+                result[field] = observed.get(field)
+            if args.seed:
+                result["l2_findings"] = observed.get("l2_findings")
+            checkout = Path(observed.get("worktree") or repo).resolve()
+            if not checkout.is_dir() or directory.resolve() not in checkout.parents:
+                raise ValueError("executor worktree must be inside the temporary directory")
+            result["accepted"] = run_acceptance(
+                checkout, args.task_spec, env, args.reference)
+    except Exception as exc:
+        result["error"] = "{}: {}".format(type(exc).__name__, exc)
+    finally:
+        try:
+            result["quota_used_pct_after"] = read_quota(args.executor)
+        except Exception as exc:
+            if result["error"] is None:
+                result["error"] = "{}: {}".format(type(exc).__name__, exc)
+        result["duration_s"] = round(time.monotonic() - started, 6)
+    return result
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for _ in range(args.repeat):
+        result = run_once(args)
+        filename = datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
+        with (args.out / filename).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(result, allow_nan=False) + "\n")
+        failed = failed or result["error"] is not None or result["accepted"] is not True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
