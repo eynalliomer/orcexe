@@ -99,6 +99,8 @@ class Tests(unittest.TestCase):
                 mock.patch.object(runner, 'run_module', wraps=runner.run_module) as run, \
                 redirect_stdout(io.StringIO()) as output:
             os.environ.pop('ORCEXE_SLOW_TESTS', None)
+            # The slow CI job scales budgets; this test checks the unscaled defaults.
+            os.environ.pop('ORCEXE_TEST_TIME_SCALE', None)
             self.assertEqual(runner.main(args), 0)
             self.assertEqual(os.environ['ORCEXE_SLOW_TESTS'], '1')
             self.assertEqual(run.call_args.args[2], 1800)
