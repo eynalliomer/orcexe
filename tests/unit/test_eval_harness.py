@@ -155,6 +155,8 @@ class EvalHarnessTests(unittest.TestCase):
 
     def test_task_specific_bug_and_clean_patch_names(self):
         seeded = self.eval_dir / "seeded/f2-cli"
+        # Replace the real seeds in this temp copy with probe patches.
+        shutil.rmtree(seeded, ignore_errors=True)
         seeded.mkdir()
         for task_id, seed in (("T1", "bug"), ("T2", "clean")):
             (seeded / (task_id + "-" + seed + ".patch")).write_text(
@@ -183,6 +185,8 @@ class EvalHarnessTests(unittest.TestCase):
             ["--fixture", "f2-cli", "--seed", "bug"],  # Declared but absent.
             ["--out", str(self.marker / "nested")],
         ]
+        # Make the declared f2-cli bug seed absent in this temp copy.
+        (self.eval_dir / "seeded/f2-cli/T1-bug.patch").unlink(missing_ok=True)
         with mock.patch.object(HARNESS.tempfile, "TemporaryDirectory") as temporary, \
                 mock.patch.object(HARNESS.subprocess, "run") as child:
             for index, extra in enumerate(invalid):
