@@ -327,6 +327,18 @@ class QuestionsCLITests(GitFixture):
             self.assertEqual(self.invoke('answer', *arguments), (2, '', 'not_seen: answer_invalid\n'))
         self.assertFalse(ledger.exists())
 
+    def test_choice_for_free_text_only_question_points_to_text(self):
+        form = self.form()
+        qid = form['questions'][0]['id']
+        form['questions'][0]['options'] = []
+        form['form_id'] = questions.form_hash(form)
+        (self.directory_state / 'form.json').write_text(json.dumps(form))
+        code, out, err = self.invoke('answer', '--form', form['form_id'], '--choice', qid + '=0')
+        self.assertEqual((code, out), (2, ''))
+        self.assertEqual(err.splitlines(), ['not_seen: answer_invalid',
+                                            '  {} takes free text: use --text {}=...'.format(qid, qid)])
+        self.assertFalse((self.directory_state / 'decisions.jsonl').exists())
+
     def test_invalid_batches_append_nothing(self):
         form = self.form()
         qid = form['questions'][0]['id']

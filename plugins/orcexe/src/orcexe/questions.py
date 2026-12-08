@@ -297,6 +297,9 @@ def answer_command(args):
                     options = question['options']
                     if re.fullmatch(r'[0-9]+', answer) and int(answer) < len(options):
                         answer = options[int(answer)]['label']
+                    elif not options:
+                        hint = ['  {} takes free text: use --text {}=...'.format(qid, qid)]
+                        raise ValueError('answer_invalid')
                     elif answer not in [option['label'] for option in options]:
                         hint = ['valid choices for {}:'.format(qid)]
                         hint.extend('  {}: {}'.format(i, intake.prose(history._clean(option['label'], []))[:mapping.TEXT_CAP])
