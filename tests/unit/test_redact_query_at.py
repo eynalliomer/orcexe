@@ -142,7 +142,8 @@ class QueryAtDocumentationTests(unittest.TestCase):
     def test_unreleased_entries_and_known_gap(self):
         changelog = (ROOT / 'CHANGELOG.md').read_text()
         headings = re.findall(r'^## (.+)$', changelog, re.M)
-        self.assertTrue(headings[0] == 'Unreleased' and headings[1].startswith('0.3.0'),
+        self.assertTrue(headings[0] == 'Unreleased' and headings[1].startswith('0.5.0')
+                        and headings[2].startswith('0.3.0'),
                         'release order case id 0')
         unreleased = changelog.split('## 0.3.0', 1)[0]
         entries = re.findall(r'^### (T\d+) — .+$', unreleased, re.M)
@@ -162,7 +163,7 @@ class QueryAtDocumentationTests(unittest.TestCase):
 
     def test_t88_and_t87_unreleased_headings_are_present(self):
         changelog = (ROOT / 'CHANGELOG.md').read_text()
-        unreleased = changelog.split('## Unreleased\n', 1)[1].split('\n## ', 1)[0]
+        unreleased = changelog.split('\n## 0.5.0', 1)[1].split('\n## ', 1)[0]
         headings = re.findall(r'^### .+$', unreleased, re.M)
         required = (
             '### T88 — Redact percent-encoded at signs in URL query/fragment email values.',

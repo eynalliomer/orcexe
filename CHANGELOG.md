@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.5.0 — 2026-12-08 (local; not published)
+
 ### T119 — Clearer answer hint for free-text questions.
 
 - `orcexe answer --choice` on a question that has no options now says to use `--text <id>=...` instead of printing an empty list of valid choices.
