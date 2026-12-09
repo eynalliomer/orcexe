@@ -176,6 +176,22 @@ class RiskyConflictOutputTests(RiskyFixture):
         self.assertEqual(error, 'not_seen: contract_unapproved\ndetail: do_not_touch_conflict\n')
         self.assert_no_proposal()
 
+    def test_plan_run_reports_the_conflict_detail_and_path(self):
+        import contextlib, io
+        from orcexe import planrun
+        self.forbid_source()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            result, code = planrun.run_plan(self.plan_id, self.main)
+        item = next(t for t in result['tasks'] if t['task_id'] == 'T1')
+        self.assertEqual((item['state'], item['reason']), ('blocked', 'contract_unapproved'))
+        self.assertEqual(item['detail'], 'do_not_touch_conflict: src/*.py')
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            planrun._print(dict(result), code, False)
+        self.assertIn('T1: blocked (0 attempts) contract_unapproved (do_not_touch_conflict: src/*.py)',
+                      printed.getvalue())
+        self.assert_no_proposal()
+
     def test_other_refusals_do_not_gain_conflict_fields_or_output(self):
         for detail in (None, 'constraints_invalid'):
             error = ValueError('contract_unapproved')

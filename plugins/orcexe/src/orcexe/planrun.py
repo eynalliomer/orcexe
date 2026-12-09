@@ -301,14 +301,25 @@ def resumable_timeout(main, item):
         return False
 
 
-def public_tasks(records, main):
+def public_tasks(records, main, details=None):
     tasks = []
     for item in records.values():
         public = {k: item[k] for k in ('task_id', 'state', 'reason', 'attempts', 'l1_basis')}
         if resumable_timeout(main, item):
             public.update(state='pending', reason='timeout')
+        elif details and details.get(item['task_id']) and item['state'] not in ('accepted', 'pending'):
+            public['detail'] = details[item['task_id']]
         tasks.append(public)
     return tasks
+
+
+def outcome_detail(outcome):
+    """This run's specific cause behind a broad reason (not in the ledger)."""
+    detail = outcome.get('detail') if isinstance(outcome, dict) else None
+    if not isinstance(detail, str) or not detail:
+        return None
+    path = outcome.get('path')
+    return detail + ': ' + path if isinstance(path, str) and path else detail
 
 
 def run_state(records):
@@ -908,6 +919,7 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
              load_max=None, _load_probe=None, parallel=False):
     from orcexe import task
     result = dict(schema='orcexe.planrun.v1', plan_id=identifier, state='partial', tasks=[], land=None)
+    details = {}  # task id -> specific cause seen in this run
     # T61: without --max-calls/--max-minutes nothing is counted and the result is unchanged.
     budget = Budget(max_calls, max_minutes, _clock) if max_calls is not None or max_minutes is not None else None
     main = plan = log = lock_path = lock_info = None
@@ -989,6 +1001,8 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                             if outcomes is not None:
                                 handled.update(candidates)
                                 for candidate, paired_outcome in outcomes.items():
+                                    if outcome_detail(paired_outcome):
+                                        details[candidate] = outcome_detail(paired_outcome)
                                     if task_records(plan, log)[candidate]['state'] == 'pending':
                                         log.append('task.state', candidate, dict(plan_id=identifier,
                                             **{'from': 'pending', 'to': paired_outcome['state']},
@@ -999,6 +1013,8 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                                 continue
                 outcome = task.run_task(identifier, key, main, _context=plan, _resume=resume, _budget=budget,
                                         load_max=load_max, _load_probe=_load_probe)
+                if outcome_detail(outcome):
+                    details[key] = outcome_detail(outcome)
                 if outcome['reason'] == 'state_tampered':
                     # P2-2: never read (or dispatch dependants from) a ledger written during a run.
                     raise isolation.StateTampered()
@@ -1016,7 +1032,8 @@ def run_plan(identifier, repo=None, *, resume=False, max_calls=None, max_minutes
                     break  # T61: the task was left interrupted (resumable); later tasks stay pending.
             write_status(main, plan, log)
         records = task_records(plan, log)
-        result.update(state=run_state(records), tasks=public_tasks(records, main), land=land(main, plan, log))
+        result.update(state=run_state(records), tasks=public_tasks(records, main, details),
+                      land=land(main, plan, log))
         if budget is not None:
             result['calls'] = budget.calls
             if budget.reason is not None:
@@ -1073,8 +1090,9 @@ def _print(result, code, json_output):
         print('Status: ' + clean.get('state', clean.get('plan_status', 'unknown')))
         from orcexe.risky import one_line
         for item in clean['tasks']:
-            print(one_line('{}: {} ({} attempts) {}'.format(item['task_id'], item['state'], item['attempts'],
-                                                            item['reason'] or '')))
+            print(one_line('{}: {} ({} attempts) {}{}'.format(
+                item['task_id'], item['state'], item['attempts'], item['reason'] or '',
+                ' (' + item['detail'] + ')' if item.get('detail') else '')))
         for line in _approval_lines(clean):
             print(one_line(line))
         if clean.get('stop_reason'):

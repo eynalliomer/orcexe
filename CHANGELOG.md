@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Plan run names the specific refusal.
+
+- `orcexe plan --run` now shows a task's specific cause next to a broad reason in this run's output, e.g. `T6: blocked (0 attempts) contract_unapproved (do_not_touch_conflict: CHANGELOG.md)`; JSON tasks carry it as `detail`. The ledger is unchanged, so `--status` still shows only the reason.
+
 ### Per-command timeout for slow test suites.
 
 - A `.orcexe/commands.yaml` entry may set `timeout_s` (1–7200 seconds; default stays 600). The gate and L0 use it per command and lengthen their total deadline to fit, so a long suite under load no longer ends as `runner_count_not_seen` and an exhausted task after code that already passed the gate.
