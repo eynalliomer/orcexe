@@ -71,12 +71,13 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     env = dict(env, ORCEXE_EXECUTOR=EXECUTOR_ENV[executor])
 
     def _orcexe_call(*arguments):
-        return _orcexe(repo, env, *arguments, timeout=timeout)
+        completed = _orcexe(repo, env, *arguments, timeout=timeout)
+        if completed.returncode != 0 and "manager_output_invalid" in (completed.stderr or ""):
+            # One retry for a malformed model reply (seen on map and plan).
+            completed = _orcexe(repo, env, *arguments, timeout=timeout)
+        return completed
 
-    mapped = _orcexe_call("map", "--json")
-    if mapped.returncode != 0 and "manager_output_invalid" in mapped.stderr:
-        mapped = _orcexe_call("map", "--json")  # one retry for a malformed model reply
-    mapped.check_returncode()
+    _orcexe_call("map", "--json").check_returncode()
     answered = set()
     while True:
         proposed = _orcexe_call("plan", "--goal", task["goal"], "--json")
