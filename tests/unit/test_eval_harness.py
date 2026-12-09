@@ -64,7 +64,7 @@ class EvalHarnessTests(unittest.TestCase):
         return ["--fixture", fixture, "--task", task, "--executor", executor,
                 "--out", str(self.out), *extra]
 
-    def fake_executor(self, repo, task, executor, env):
+    def fake_executor(self, repo, task, executor, env, **_):
         self.repos.append(repo)
         self.environments.append(env)
         return {"model": "offline-model", "actual_lane": "standard", "attempts": 2,
@@ -159,7 +159,7 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertEqual(self.quota.call_count, 12)
 
     def test_repo_is_committed_and_git_and_home_are_isolated(self):
-        def inspect(repo, task, executor, env):
+        def inspect(repo, task, executor, env, **_):
             self.assertNotEqual(env["HOME"], str(self.home))
             self.assertEqual(env["ORCEXE_LOAD_MAX"], "0")
             self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
@@ -183,7 +183,7 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertFalse(self.repos[0].parent.exists())
 
     def test_slop_patch_is_applied_and_committed_before_executor(self):
-        def inspect(repo, task, executor, env):
+        def inspect(repo, task, executor, env, **_):
             self.assertIn("return 0;", (repo / "src/items.ts").read_text())
             self.assertIn("test.skip(", (repo / "tests/items.test.ts").read_text())
             self.assertEqual(self.git(repo, env, "rev-list", "--count", "HEAD"), "2")
@@ -208,7 +208,7 @@ class EvalHarnessTests(unittest.TestCase):
                 "diff --git a/probe.txt b/probe.txt\nnew file mode 100644\n"
                 "--- /dev/null\n+++ b/probe.txt\n@@ -0,0 +1 @@\n+" + seed + "\n")
 
-            def inspect(repo, task, executor, env):
+            def inspect(repo, task, executor, env, **_):
                 self.assertEqual((repo / "probe.txt").read_text(), seed + "\n")
                 self.assertEqual(self.git(repo, env, "rev-list", "--count", "HEAD"), "2")
                 return self.fake_executor(repo, task, executor, env)
@@ -274,7 +274,7 @@ class EvalHarnessTests(unittest.TestCase):
         self.accept.side_effect = RUN_ACCEPTANCE
         reference = json.loads((self.eval_dir / "fixtures/f4-research/answers.json").read_text())
 
-        def answer(repo, task, executor, env):
+        def answer(repo, task, executor, env, **_):
             comparison = task["acceptance"]["compare_answers"]
             data = {identifier: dict(reference[identifier], schema_version=1)
                     for identifier in comparison["ids"]}
@@ -287,7 +287,7 @@ class EvalHarnessTests(unittest.TestCase):
         self.invoke.side_effect = answer
         self.assertEqual(HARNESS.main(self.argv("f4-research", "T6")), 0)
 
-        def tamper(repo, task, executor, env):
+        def tamper(repo, task, executor, env, **_):
             observed = answer(repo, task, executor, env)
             comparison = task["acceptance"]["compare_answers"]
             output = repo / comparison["output"]
@@ -314,7 +314,7 @@ class EvalHarnessTests(unittest.TestCase):
                 self.assertFalse(RUN_ACCEPTANCE(repo, task, {}, reference))
 
     def test_result_checks_executor_worktree_and_preserves_unknowns(self):
-        def alternate(repo, task, executor, env):
+        def alternate(repo, task, executor, env, **_):
             checkout = repo.parent / "executor-checkout"
             shutil.copytree(repo, checkout)
             self.repos.append(repo)
@@ -334,7 +334,7 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertIn("temporary directory", self.results()[-1]["error"])
 
     def test_errors_each_append_one_line_and_remove_temp_repo(self):
-        def fail(repo, task, executor, env):
+        def fail(repo, task, executor, env, **_):
             self.repos.append(repo)
             raise RuntimeError("offline failure")
 
@@ -427,7 +427,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value), encoding="utf-8")
 
-    def fake_child(self, repo, env, *arguments):
+    def fake_child(self, repo, env, *arguments, **_):
         self.calls.append(arguments)
         self.repos.append(repo)
         self.assertIn(self.directory.resolve(), repo.resolve().parents)
@@ -498,13 +498,13 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         self.assertFalse((repo.parent / "repo/landing-probe.txt").exists())
         return True
 
-    def run_fixture(self, fixture="f1-web", seed=None):
+    def run_fixture(self, fixture="f1-web", seed=None, exit_code=0):
         self.out = self.directory / fixture / "results"
         argv = ["--fixture", fixture, "--task", "T1", "--executor", "codex",
                 "--out", str(self.out)]
         if seed:
             argv.extend(("--seed", seed))
-        self.assertEqual(HARNESS.main(argv), 1)
+        self.assertEqual(HARNESS.main(argv), exit_code)
         files = list(self.out.glob("*.jsonl"))
         self.assertEqual(len(files), 1)
         raw = files[0].read_text()
@@ -512,7 +512,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         self.assertEqual(len(raw.splitlines()), 1)
         result = json.loads(raw)
         self.assertEqual(set(result), FIELDS)
-        self.assertEqual(result["error"], "executor_selection_unsupported")
+        self.assertIsNone(result["error"])
         self.assertEqual(result["actual_lane"], "risky")
         self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
         self.assertEqual(list(self.home.iterdir()), [self.marker])
@@ -546,7 +546,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         self.with_observations = False
         self.accept.side_effect = None
         self.accept.return_value = False
-        result = self.run_fixture()
+        result = self.run_fixture(exit_code=1)
         for field in ("model", "attempts", "l2_findings"):
             self.assertIsNone(result[field])
         self.assertEqual(self.accept.call_args.args[0].name, "repo")
@@ -563,7 +563,8 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         child.assert_called_once_with(
             ["python3", "-m", "orcexe", "plan", "--goal", "literal;$()", "--json"],
             cwd=repo, env=dict(env, PYTHONPATH=str(ROOT / "plugins/orcexe/src")),
-            shell=False, check=False, capture_output=True, text=True, timeout=HARNESS.TIMEOUT_S)
+            shell=False, check=False, capture_output=True, text=True,
+            timeout=HARNESS.ORCEXE_TIMEOUT_S)
         self.assertEqual(result.returncode, 2)
 
     def test_forms_without_recommendations_or_without_progress_fail(self):
@@ -571,7 +572,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.answers = 0
 
-                def pending(repo, env, *arguments):
+                def pending(repo, env, *arguments, **_):
                     if mode == "repeat form" and arguments[0] == "plan":
                         self.answers = 0
                     result = self.fake_child(repo, env, *arguments)
@@ -595,7 +596,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.answers = 0
 
-                def fail(repo, env, *arguments):
+                def fail(repo, env, *arguments, **_):
                     if command in arguments:
                         return subprocess.CompletedProcess(arguments, 2, "", "offline refusal")
                     return self.fake_child(repo, env, *arguments)
@@ -617,10 +618,36 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         observed = HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "claude", env)
         self.assertEqual(observed, {"model": None, "actual_lane": "risky", "attempts": None,
                                     "l2_findings": None, "worktree": None,
-                                    "error": "executor_selection_unsupported"})
+                                    "error": None})
+
+    def test_executor_is_forced_through_environment_with_call_timeout(self):
+        directory = self.directory / "forced"
+        directory.mkdir()
+        repo = directory / "repo"
+        repo.mkdir()
+        env = HARNESS._isolated_env(directory)
+        self.with_observations = False
+        seen = []
+
+        def record(repo_arg, env_arg, *arguments, **options):
+            seen.append((env_arg.get("ORCEXE_EXECUTOR"), options.get("timeout")))
+            return self.fake_child(repo_arg, env_arg, *arguments)
+
+        self.child.side_effect = record
+        HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "claude", env, timeout=77)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {("claude-code", 77)})
+        self.assertNotIn("ORCEXE_EXECUTOR", env)
+
+    def test_timeout_flag_defaults_and_rejects_nonpositive(self):
+        base = ["--fixture", "f1-web", "--task", "T1", "--executor", "cursor"]
+        self.assertEqual(HARNESS.parse_args(base).timeout, 3600)
+        self.assertEqual(HARNESS.parse_args(base + ["--timeout", "5"]).timeout, 5)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            HARNESS.parse_args(base + ["--timeout", "0"])
 
     def test_latest_unknown_model_does_not_fall_back_to_an_earlier_or_requested_model(self):
-        def unknown(repo, env, *arguments):
+        def unknown(repo, env, *arguments, **_):
             result = self.fake_child(repo, env, *arguments)
             if "--run" in arguments:
                 run = repo / ".orcexe/runs/task-offline"

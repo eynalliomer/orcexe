@@ -3,7 +3,8 @@
 Run with --fixture f1-web --task T1 --executor codex [--seed slop].
 The integration returns a mapping with the observed model, actual_lane, attempts,
 l2_findings and worktree (the checkout to test). Unknown observations are None.
-Plan routing cannot force --executor, so runs record executor_selection_unsupported.
+--executor is forced through the hidden ORCEXE_EXECUTOR variable (decision 036);
+--timeout bounds each orcexe call (default 3600 s).
 --budget-pct limits the batch's quota increase before starting another repeat.
 """
 
@@ -30,6 +31,8 @@ from orcexe.miniyaml import load_path
 
 FIXTURES = ("f1-web", "f2-cli", "f4-research")
 TIMEOUT_S = 60
+ORCEXE_TIMEOUT_S = 3600
+EXECUTOR_ENV = {"codex": "codex", "claude": "claude-code", "cursor": "cursor"}
 RESULT_FIELDS = (
     "fixture", "task", "executor", "model", "seed", "expected_lane",
     "actual_lane", "accepted", "attempts", "duration_s",
@@ -37,25 +40,30 @@ RESULT_FIELDS = (
 )
 
 
-def _orcexe(repo, env, *arguments):
+def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S):
     """Run this checkout's CLI with the caller's isolated environment."""
     child_env = dict(env, PYTHONPATH=str(ROOT / "plugins" / "orcexe" / "src"))
     return subprocess.run(["python3", "-m", "orcexe", *arguments],
                           cwd=repo, env=child_env, shell=False, check=False,
-                          capture_output=True, text=True, timeout=TIMEOUT_S)
+                          capture_output=True, text=True, timeout=timeout)
 
 
-def invoke_orcexe(repo, task, executor, env):
-    """Drive CLI-owned state; executor is a request that plan cannot constrain.
+def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
+    """Drive CLI-owned state with the executor forced through ORCEXE_EXECUTOR.
 
     Report the latest actual model per planned task, leaving mixed or unknown
     models/lanes as None. Audit findings include all recorded attempts and calls.
     """
     directory = repo / ".orcexe"
-    _orcexe(repo, env, "map", "--json").check_returncode()
+    env = dict(env, ORCEXE_EXECUTOR=EXECUTOR_ENV[executor])
+
+    def _orcexe_call(*arguments):
+        return _orcexe(repo, env, *arguments, timeout=timeout)
+
+    _orcexe_call("map", "--json").check_returncode()
     answered = set()
     while True:
-        proposed = _orcexe(repo, env, "plan", "--goal", task["goal"], "--json")
+        proposed = _orcexe_call("plan", "--goal", task["goal"], "--json")
         if proposed.returncode == 0:
             break
         if (proposed.returncode != 2 or
@@ -71,14 +79,14 @@ def invoke_orcexe(repo, task, executor, env):
             if len(recommended) != 1:
                 raise ValueError("orcexe question has no unique recommended option")
             choices.extend(("--choice", question["id"] + "=" + str(recommended[0])))
-        _orcexe(repo, env, "answer", "--form", form["form_id"],
+        _orcexe_call("answer", "--form", form["form_id"],
                 *choices, "--json").check_returncode()
         answered.add(form["form_id"])
 
     plan = _read_json(directory / "plan.json")
     identifier = plan["plan_id"]
-    _orcexe(repo, env, "plan", "--approve", identifier, "--json").check_returncode()
-    completed = _orcexe(repo, env, "plan", "--run", identifier, "--json")
+    _orcexe_call("plan", "--approve", identifier, "--json").check_returncode()
+    completed = _orcexe_call("plan", "--run", identifier, "--json")
     # A partial plan is exit 1 and still contains useful task observations.
     if completed.returncode not in (0, 1):
         completed.check_returncode()
@@ -91,7 +99,7 @@ def invoke_orcexe(repo, task, executor, env):
     observed = dict(model=None, actual_lane=next(iter(lanes)) if len(lanes) == 1 else None,
                     attempts=sum(attempts) if attempts and all(
                         type(count) is int for count in attempts) else None,
-                    l2_findings=None, worktree=None, error="executor_selection_unsupported")
+                    l2_findings=None, worktree=None, error=None)
     models = {}
     for contract_path in sorted((directory / "runs").glob("*/contract.lite.json")):
         contract = _read_json(contract_path)
@@ -182,6 +190,8 @@ def parse_args(argv=None):
     parser.add_argument("--budget-pct", type=_percentage, default=100.0)
     parser.add_argument("--seed", choices=("slop", "bug", "clean"))
     parser.add_argument("--out", type=Path, default=EVAL_DIR / "results")
+    parser.add_argument("--timeout", type=_positive_int, default=ORCEXE_TIMEOUT_S,
+                        help="seconds allowed for each orcexe call")
     args = parser.parse_args(argv)
     try:
         catalog = load_path(EVAL_DIR / "tasks" / (args.fixture + ".yaml"))
@@ -312,7 +322,8 @@ def run_once(args):
                 _git(repo, env, "apply", str(args.seed_path.resolve()))
                 _git(repo, env, "add", "--all")
                 _git(repo, env, "commit", "-m", "Eval seed: " + args.seed)
-            observed = invoke_orcexe(repo, args.task_spec, args.executor, env)
+            observed = invoke_orcexe(repo, args.task_spec, args.executor, env,
+                                     timeout=args.timeout)
             result["error"] = observed.get("error")
             for field in ("model", "actual_lane", "attempts"):
                 result[field] = observed.get(field)
