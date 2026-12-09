@@ -22,3 +22,15 @@ PYTHONPATH=plugins/orcexe/src python3 eval/run_eval.py \
   ölçüme alınmaz.
 - Riskli şerit: sözleşme onayı yalnız Ömer'indir (`orcexe task --approve-contract`); betik onaylamaz,
   riskli şeride düşen görev 0 denemeyle `awaiting_approval` kalır.
+
+## H5 — denetçi (L2) ölçümü
+
+```bash
+PYTHONPATH=plugins/orcexe/src python3 eval/audit_probe.py --fixture f2-cli --task T1 --seed bug --auditor codex
+```
+
+Tohum yaması denetlenecek **değişikliktir**: fixture taban commit, tohum üstüne ikinci commit;
+`risky.audit` bu farkı inceler (run_eval'deki gibi tabana uygulanan tohum diff'te görünmez).
+`caught`: hata tohumunda tohumlanmış dosyada P0/P1 bulgu; `false_alarm`: temiz tohumda herhangi bir
+P0/P1. Sonuç `eval/results/audit-YYYY-MM-DD.jsonl`. Her iki betik de koşudan sonra Codex'in
+geçici dizinler için `~/.codex/config.toml`'a yazdığı güven kayıtlarını siler.

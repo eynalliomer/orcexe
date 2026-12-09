@@ -379,7 +379,7 @@ class EvalHarnessTests(unittest.TestCase):
     def test_stdlib_imports_python39_syntax_and_result_ignore(self):
         source = (ROOT / "eval/run_eval.py").read_text(encoding="utf-8")
         tree = ast.parse(source, feature_version=(3, 9))
-        allowed = {"argparse", "datetime", "glob", "json", "math", "os", "pathlib",
+        allowed = {"argparse", "datetime", "glob", "json", "math", "os", "pathlib", "re",
                    "shutil", "subprocess", "sys", "tempfile", "time", "orcexe"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

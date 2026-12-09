@@ -14,6 +14,7 @@ import glob
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -310,6 +311,29 @@ def copy_hidden(repo, fixture, task_id, names):
         shutil.copyfile(EVAL_DIR / "hidden" / fixture / task_id / name, target)
 
 
+def prune_codex_trust(directory, config=None):
+    """Remove trust blocks Codex wrote for this run's temporary checkouts.
+
+    With the real HOME, Codex records every project it ran in as trusted in
+    ~/.codex/config.toml. Only exact `[projects."<path under directory>"]`
+    blocks holding nothing but `trust_level = "trusted"` are removed.
+    """
+    config = Path(config) if config is not None else Path.home() / ".codex" / "config.toml"
+    try:
+        text = config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    root = os.path.realpath(str(directory))
+    pattern = re.compile(r'\[projects\."(' + re.escape(root) + r'(?:/[^"\n]*)?)"\]\n'
+                         r'trust_level = "trusted"\n(?:\n(?=\[)|\n?\Z)?')
+    removed = pattern.findall(text)
+    if removed:
+        temporary = config.with_name(config.name + ".orcexe-eval")
+        temporary.write_text(pattern.sub("", text), encoding="utf-8")
+        os.replace(temporary, config)
+    return removed
+
+
 def run_acceptance(repo, task, env, reference):
     """Check a checkout without a shell, using the pristine research reference."""
     acceptance = task["acceptance"]
@@ -350,6 +374,7 @@ def run_once(args):
     try:
         result["quota_used_pct_before"] = read_quota(args.executor)
         with tempfile.TemporaryDirectory(prefix="orcexe-eval-") as temporary:
+            temporary_root = temporary
             directory = Path(temporary)
             env = _isolated_env(directory)
             repo = directory / "repo"
@@ -377,6 +402,10 @@ def run_once(args):
     except Exception as exc:
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
     finally:
+        try:
+            prune_codex_trust(temporary_root)
+        except (OSError, NameError):
+            pass
         try:
             result["quota_used_pct_after"] = read_quota(args.executor)
         except Exception as exc:
