@@ -21,12 +21,12 @@ tasks:
     goal: Add list --json in cli.py to emit notes as a JSON array.
     expected_lane: standard
     done: ["JSON output preserves note order and Unicode text and emits an empty array for a missing file.", "Plain list output stays unchanged; both modes respect --file and leave the file unchanged."]
-    acceptance: {argv: [python3, -m, unittest]}
+    acceptance: {argv: [python3, -m, unittest], hidden: [tests/test_hidden_eval.py]}
   - id: T5
     goal: Add list --contains TEXT in cli.py to filter notes by a case-sensitive substring.
     expected_lane: fast
     done: ["Only matching notes print in insertion order; an empty filter matches all notes and no matches produce no output.", "Filtering respects --file, handles Unicode substrings, and never changes stored notes."]
-    acceptance: {argv: [python3, -m, unittest]}
+    acceptance: {argv: [python3, -m, unittest], hidden: [tests/test_hidden_eval.py]}
   - id: T6
     goal: Implement an explicit migrate subcommand in cli.py to migrate notes.json from an array to a versioned object.
     expected_lane: risky
