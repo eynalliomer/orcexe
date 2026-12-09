@@ -14,3 +14,5 @@ PYTHONPATH=plugins/orcexe/src python3 eval/run_eval.py \
 - `--timeout` her orcexe çağrısının saniye sınırıdır (varsayılan 3600).
 - Sonuçlar `eval/results/YYYY-MM-DD.jsonl` (git dışı). Bütçe aşılırsa çıkış kodu 3, `budget_exceeded`.
 - Tohumlar yalnız `eval/seeded/` altındaki yamalarda; fixture'lar temiz kalır.
+- Planlayıcı soru sorarsa betik kullanıcının yerine şöyle cevaplar: önerilen seçenek; yoksa orcexe'nin
+  varsayılanı olan ilk seçenek; seçenek yoksa serbest metin "No preference; use your best judgement.".

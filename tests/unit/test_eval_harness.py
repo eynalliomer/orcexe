@@ -451,7 +451,8 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                                                        "route": {"model": "requested-model"}}]})
         elif arguments[0] == "answer":
             self.assertEqual(arguments, ("answer", "--form", "form-" + str(self.answers),
-                                         "--choice", "q1-" + str(self.answers) + "=1",
+                                         "--choice", "q1-" + str(self.answers) + "="
+                                         + ("0" if getattr(self, "no_recommendation", False) else "1"),
                                          "--choice", "q2-" + str(self.answers) + "=0", "--json"))
             self.answers += 1
         elif arguments == ("plan", "--approve", "plan-eval", "--json"):
@@ -582,8 +583,33 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         self.assertEqual(sent["ORCEXE_STATE_DIR"], "/isolated/state")
         self.assertEqual(isolated["HOME"], "/isolated/home")
 
-    def test_forms_without_recommendations_or_without_progress_fail(self):
-        for mode in ("no recommendation", "repeat form"):
+    def test_unrecommended_choice_takes_default_and_optionless_gets_free_text(self):
+        self.no_recommendation = True
+        texts = []
+
+        def pending(repo, env, *arguments, **_):
+            if arguments[0] == "answer" and "--text" in arguments:
+                texts.append(arguments)
+                arguments = tuple(a for i, a in enumerate(arguments)
+                                  if a != "--text" and (i == 0 or arguments[i - 1] != "--text"))
+            result = self.fake_child(repo, env, *arguments)
+            if result.returncode == 2:
+                path = repo / ".orcexe/form.json"
+                form = json.loads(path.read_text())
+                form["questions"][0]["options"][1]["recommended"] = False
+                form["questions"].append({"id": "q3", "options": []})
+                self.write_json(path, form)
+            return result
+
+        self.child.side_effect = pending
+        result = HARNESS.run_once(HARNESS.parse_args([
+            "--fixture", "f1-web", "--task", "T1", "--executor", "codex"]))
+        self.assertIsNone(result["error"])
+        self.assertEqual(len(texts), 2)
+        self.assertTrue(all("q3=" + HARNESS.NO_PREFERENCE in call for call in texts))
+
+    def test_forms_with_ambiguous_recommendations_or_without_progress_fail(self):
+        for mode in ("several recommendations", "repeat form"):
             with self.subTest(mode=mode):
                 self.answers = 0
 
@@ -591,10 +617,10 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                     if mode == "repeat form" and arguments[0] == "plan":
                         self.answers = 0
                     result = self.fake_child(repo, env, *arguments)
-                    if mode == "no recommendation" and result.returncode == 2:
+                    if mode == "several recommendations" and result.returncode == 2:
                         path = repo / ".orcexe/form.json"
                         form = json.loads(path.read_text())
-                        form["questions"][0]["options"][1]["recommended"] = False
+                        form["questions"][0]["options"][0]["recommended"] = True
                         self.write_json(path, form)
                     return result
 
@@ -602,7 +628,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                 result = HARNESS.run_once(HARNESS.parse_args([
                     "--fixture", "f1-web", "--task", "T1", "--executor", "codex"]))
                 self.assertIn("ValueError:", result["error"])
-                self.assertIn("recommended" if mode == "no recommendation" else "repeated",
+                self.assertIn("recommended" if mode == "several recommendations" else "repeated",
                               result["error"])
         self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
 

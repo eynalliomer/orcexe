@@ -32,6 +32,7 @@ from orcexe.miniyaml import load_path
 FIXTURES = ("f1-web", "f2-cli", "f4-research")
 TIMEOUT_S = 60
 ORCEXE_TIMEOUT_S = 3600
+NO_PREFERENCE = "No preference; use your best judgement."
 EXECUTOR_ENV = {"codex": "codex", "claude": "claude-code", "cursor": "cursor"}
 RESULT_FIELDS = (
     "fixture", "task", "executor", "model", "seed", "expected_lane",
@@ -88,11 +89,17 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
             raise ValueError("orcexe repeated an answered form")
         choices = []
         for question in form["questions"]:
+            # Stand-in user: the recommended option, else orcexe's own default
+            # (the first option), else a no-preference free-text answer.
             recommended = [index for index, option in enumerate(question["options"])
                            if option.get("recommended") is True]
-            if len(recommended) != 1:
-                raise ValueError("orcexe question has no unique recommended option")
-            choices.extend(("--choice", question["id"] + "=" + str(recommended[0])))
+            if len(recommended) > 1:
+                raise ValueError("orcexe question has several recommended options")
+            if recommended or question["options"]:
+                index = recommended[0] if recommended else 0
+                choices.extend(("--choice", question["id"] + "=" + str(index)))
+            else:
+                choices.extend(("--text", question["id"] + "=" + NO_PREFERENCE))
         _orcexe_call("answer", "--form", form["form_id"],
                 *choices, "--json").check_returncode()
         answered.add(form["form_id"])
