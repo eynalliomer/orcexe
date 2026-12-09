@@ -50,7 +50,10 @@ def repository_areas(repo=None, project=None):
                 if section == 'risk_map' and item['class'] not in ('auth', 'payment', 'data', 'migration'):
                     continue
                 basis = 'cli:' + section + ':' + (item['class'] + ':' if section == 'risk_map' else '')
-                areas.append(RiskArea(pattern, basis + pattern))
+                # A model-mapped data area is a standard floor; auth/payment/migration
+                # and do_not_touch stay risky (ordinary file I/O made every task risky).
+                lane = 'standard' if section == 'risk_map' and item['class'] == 'data' else 'risky'
+                areas.append(RiskArea(pattern, basis + pattern, lane))
     except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
         areas.append(RiskArea(None, 'cli:risk_map_invalid:unavailable', 'risky'))
     return areas
@@ -84,7 +87,8 @@ def touched_paths(repo, paths):
     found = []
     for path in sorted(set(paths)):
         try:
-            touched = any(area.pattern is None or matches(path, area.pattern) for area in areas)
+            touched = any(area.pattern is None or (area.lane == 'risky' and matches(path, area.pattern))
+                          for area in areas)
         except (ValueError, RecursionError):
             touched = True
         if touched:

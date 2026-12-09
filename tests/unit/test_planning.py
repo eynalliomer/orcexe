@@ -211,6 +211,19 @@ class PlanChecks(unittest.TestCase):
         tasks[-1]['files']['allow'] = ['src/new.py']
         self.assertEqual(planning.checks(tasks), [])
 
+    def test_data_area_is_standard_floor_and_not_a_dispatch_risk_path(self):
+        import json, tempfile
+        from orcexe import risk_areas
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / '.orcexe').mkdir()
+            (repo / '.orcexe/project-map.json').write_text(json.dumps(dict(
+                risk_map=[dict(path_glob='store.py', **{'class': 'data'}),
+                          dict(path_glob='auth.py', **{'class': 'auth'})], do_not_touch=[])))
+            lanes = {a.pattern: a.lane for a in risk_areas.repository_areas(repo) if a.pattern in ('store.py', 'auth.py')}
+            self.assertEqual(lanes, {'store.py': 'standard', 'auth.py': 'risky'})
+            self.assertEqual(risk_areas.touched_paths(repo, ['store.py', 'auth.py']), ['auth.py'])
+
     def test_lane_raise_never_lower_and_basis(self):
         for manager_lane in planning.LANES:
             for goal, expected in [('Fix the typo in README.md', manager_lane),
@@ -224,7 +237,7 @@ class PlanChecks(unittest.TestCase):
             p = project()
             p['risk_map'] = [{'path_glob': 'shop/pay.py', 'class': risk}]
             lane, basis = planning.task_lane(task(files={'allow': ['shop/*.py']}), p)
-            self.assertEqual(lane, 'risky')
+            self.assertEqual(lane, 'standard' if risk == 'data' else 'risky')
             self.assertIn('cli:risk_map:' + risk + ':shop/pay.py', basis)
         p = project()
         p['do_not_touch'] = [{'path_glob': 'README.md'}]

@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Data risk areas raise the lane to standard, not risky.
+
+- A project-map `risk_map` entry of class `data` is now a standard-lane floor; `auth`, `payment`, `migration` and `do_not_touch` stay risky. A standard task touching a data area is no longer rejected as `risk_path_touched`. In the first evaluation attempt the mapper marked ordinary source files (a notes CLI, an item store) as `data`, so every task needed a human contract approval.
+
 ### Done criteria no longer depend on git history.
 
 - The planner is told never to write done criteria that require commits, commit messages, branches, pushes or tags (the CLI commits accepted work), and the L1 evaluator judges any such wording by the change itself. Executors such as Codex cannot commit in their sandbox, so these criteria used to fail every attempt.

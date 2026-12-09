@@ -211,7 +211,7 @@ def task_lane(task, project, repo=None):
             continue
         try:
             if risk_areas.scope_touches(allowed, area, tracked, directories):
-                cli_lane = 'risky'
+                cli_lane = max((cli_lane, area.lane), key=LANES.index)
                 basis.append(area.basis)
         except (ValueError, RecursionError):
             cli_lane = 'risky'
