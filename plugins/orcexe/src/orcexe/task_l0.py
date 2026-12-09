@@ -447,6 +447,11 @@ def _skip_added(observed, blobs, texts=None, before_texts=None):
     return []
 
 
+
+class _NonCode(Exception):
+    pass
+
+
 @isolation.guarded
 def run_l0(*, repo_path, worktree, observed, commands, gate, run_dir,
            command_timeout_s=600, total_timeout_s=1800):
@@ -462,6 +467,13 @@ def run_l0(*, repo_path, worktree, observed, commands, gate, run_dir,
         checks.append(dict(id=identifier, status=status, detail=redact_text(detail)[:1000]))
     try:
         selected = test_commands(gate_lite._commands(commands))
+        if not gate_lite._commands(commands) and gate_lite.non_code_repository(
+                repo_path, worktree.base_commit, deadline):
+            # No source and no commands: test-integrity checks have nothing to protect.
+            gate_lite.sandbox_probe()
+            for identifier in CHECK_IDS:
+                check(identifier, 'pass', 'non_code_repository')
+            raise _NonCode()
         oids = {oid for _, pair in observed['versions'] for oid in pair if set(oid) != {'0'}}
         blobs = gate_lite._blobs(Path(worktree.path), oids, deadline)
         paths = {f[k] for f in observed['files'] for k in ('path', 'old_path') if f[k]}
@@ -566,6 +578,8 @@ def run_l0(*, repo_path, worktree, observed, commands, gate, run_dir,
                 check('red_first_missing', 'pass' if failed else 'not_seen' if unknown else 'fail',
                       'tests_fail_on_base' if failed else 'only_added_support_names_missing_on_base'
                       if only_support else 'no_observed_failure_on_base')
+    except _NonCode:
+        pass
     except Exception:
         completed = {v['id'] for v in checks}
         for identifier in CHECK_IDS:

@@ -60,6 +60,10 @@ def observe(main, wt, allow):
     return dict(tree=tree, files=files, versions=versions, outside=outside)
 
 
+class _NonCode(Exception):
+    """No project checks exist to run in a non-code repository."""
+
+
 @isolation.guarded
 def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
                   commands, observed, command_timeout_s=600, total_timeout_s=1800, retry=False):
@@ -131,19 +135,26 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
                   gate_lite._test_floor_detail(file['path'], (old_tests, old_skips),
                                                (new_tests, new_skips)))
         selected = gate_lite._commands(commands)
-        check('project_commands', bool(selected), 'no_commands')
+        non_code = not selected and gate_lite.non_code_repository(repo_path, worktree.base_commit, deadline)
+        check('project_commands', bool(selected) or non_code,
+              'non_code_repository' if non_code else 'no_commands')
         cache = Path(os.environ.get('ORCEXE_STATE_DIR') or Path.home() / '.cache/orcexe') / 'gate'
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache_dir = Path(tempfile.mkdtemp(dir=str(cache))).resolve()
         checkout = gate_lite._checkout(repo_path, observed['tree'], cache_dir, {}, deadline)
         timeouts = []
         try:
+            if non_code:
+                gate_lite.sandbox_probe()
+                raise _NonCode()
             # F5: python3/python commands run with the base commit's declared interpreter.
             status, detail = gate_lite._project(selected, checkout, directory / 'gate',
                                                 command_timeout_s, deadline, cache_dir,
                                                 repo_path, worktree.base_commit, timeouts=timeouts)
         except gate_lite._ConfigError as error:
             status, detail = 'fail', 'invalid ' + str(error)
+        except _NonCode:
+            status, detail = 'pass', 'non_code_repository'
         check('project_checks', status == 'pass', detail, timeout=status == 'fail' and bool(timeouts))
         result['verdict'] = 'passed'
     except ValueError:

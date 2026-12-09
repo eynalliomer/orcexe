@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Standard-lane work in non-code repositories.
+
+- A repository whose base has tracked files but no source code and no project commands (research notes, answers, documents) is a non-code repository. There, planning no longer demands a test path (`no_test_path`), and the gate's `project_commands`/`project_checks` and every L0 check pass with detail `non_code_repository`. A harmless `/usr/bin/true` runs through the OS sandbox so the isolation evidence stays honest; L1 still judges every done item. Anything unknown keeps the code rules. In the first evaluation round every research task failed on these code-only checks.
+
 ### Data risk areas raise the lane to standard, not risky.
 
 - A project-map `risk_map` entry of class `data` is now a standard-lane floor; `auth`, `payment`, `migration` and `do_not_touch` stay risky. A standard task touching a data area is no longer rejected as `risk_path_touched`. In the first evaluation attempt the mapper marked ordinary source files (a notes CLI, an item store) as `data`, so every task needed a human contract approval.

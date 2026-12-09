@@ -32,7 +32,7 @@ SPAWN_SITES = {
     'task': {'_execute_attempt', '_judge_attempt'}, 'run': {'run_command'}, 'planning': {'_plan_command'}, 'planrun': {'run_plan', '_run_pair'}, 'task_l1': {'evaluate'},
     'risky': {'audit'},
     'task_l0': {'_tests'}, 'gitutil': {'_git'}, 'proc': {'_WindowsJob.stop', 'run'},
-    'gate_lite': {'_git_bytes', '_project', '_probe_python'}, 'do': {'_git', '_resolve_identity.config', 'run_do.execute'},
+    'gate_lite': {'_git_bytes', '_project', '_probe_python', 'sandbox_probe'}, 'do': {'_git', '_resolve_identity.config', 'run_do.execute'},
     'worktree': {'_git'}, 'mapping': {'manager_run'},
     'doctor': {'_prerequisites', '_main_worktree'}, 'history': {'_issues'},
     'adapters/codex': {'CodexAdapter.auth_status'}, 'adapters/codex_appserver': {'AppServer.__enter__'},

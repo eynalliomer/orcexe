@@ -413,6 +413,35 @@ def _detect(repo_path, base_commit, deadline=None):
     return commands
 
 
+def non_code_repository(repo_path, base_commit, deadline=None):
+    """True for a base commit with tracked files but no source code and no project commands.
+
+    Such a repository (research notes, answers, documents) has no behaviour for tests
+    to prove, so test-centric checks pass with detail ``non_code_repository``; a code
+    repository is never treated this way.
+    """
+    from orcexe import classify
+    try:
+        _, listing = _git(repo_path, "ls-tree", "-r", "--name-only", "-z", base_commit,
+                          nul=True, deadline=deadline)
+        paths = [p for p in listing.split("\0")[:-1] if p]
+        if not paths or any(PurePosixPath(p).suffix.lower() in classify._SOURCE_EXTENSIONS for p in paths):
+            return False
+        return not _detect(repo_path, base_commit, deadline)
+    except Exception:
+        return False  # unknown is never non-code: code rules apply
+
+
+def sandbox_probe():
+    """Run /usr/bin/true through the active isolation session (no repository code).
+
+    Non-code checks execute nothing, which would otherwise leave the isolation
+    evidence at 'none'; this records honestly that the OS sandbox works here.
+    """
+    with tempfile.TemporaryDirectory(prefix="orcexe-noncode-") as raw:
+        isolation.run(["/usr/bin/true"], cwd=raw, env=child_env()[0], timeout_s=10, stall_s=None)
+
+
 def detect_commands(repo_path, base_commit) -> list[Command]:
     """Read base definitions, except the explicit main-worktree YAML override."""
     return _detect(repo_path, base_commit)

@@ -1078,7 +1078,11 @@ count as test commands when the command `id` and `argv` together match
 `(?:^|[-_/ .])(?:test|tests|pytest|unittest)(?:$|[-_/ .])` over
 `id + ' ' + joined argv`). Only those commands supply red-first and
 `test_count_dropped` runtime evidence; name checks accordingly (for example
-`id: unit-tests` with `argv: [python3, -m, pytest]`). A slow suite may declare `timeout_s: <1..7200>` on its entry
+`id: unit-tests` with `argv: [python3, -m, pytest]`). A **non-code repository** (tracked files at base, none with a source
+extension, no detected project commands) has no behaviour to test: planning skips
+`no_test_path`, and the gate's project checks and all L0 checks pass with detail
+`non_code_repository` after one sandboxed `/usr/bin/true` (isolation evidence); the L1
+evaluator still judges each done item. A slow suite may declare `timeout_s: <1..7200>` on its entry
 (default 600 s per command); the gate and L0 raise their total deadline to
 fit (L0 allows a base and a red run). L0 shares slop's check detector: Python `assert`, calls
 starting with `assert`/`expect`/`should`/`verify` on any receiver, `fail` calls,

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import tempfile
@@ -98,6 +98,10 @@ overlaps = globs.overlaps
 
 
 def checks(tasks, directories=(), tracked=(), *, test_paths=True):
+    # A repository with tracked files but no source code has no tests to require
+    # (research answers, documents); the gate and L0 apply the same rule.
+    non_code = bool(tracked) and not any(PurePosixPath(p).suffix.lower() in classify._SOURCE_EXTENSIONS
+                                         for p in tracked)
     violations = []
 
     def add(code, identifier='-'):
@@ -137,7 +141,8 @@ def checks(tasks, directories=(), tracked=(), *, test_paths=True):
                 allowed = task['files']['allow']
                 paths = {p for pattern in allowed for p in expand(pattern)}
                 paths.update(p for p in tracked if any(globs.matches(p, pattern) for pattern in allowed))
-                if any(not task_l0.is_doc(p) for p in paths) and not any(task_l0.is_test(p) for p in paths):
+                if (any(not task_l0.is_doc(p) for p in paths) and not any(task_l0.is_test(p) for p in paths)
+                        and not non_code):
                     add('no_test_path', identifier)
             except (ValueError, RecursionError):
                 add('invalid_glob', identifier)
