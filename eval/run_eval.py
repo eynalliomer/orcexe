@@ -41,8 +41,19 @@ RESULT_FIELDS = (
 
 
 def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S):
-    """Run this checkout's CLI with the caller's isolated environment."""
+    """Run this checkout's CLI with the caller's isolated Git environment.
+
+    Executor and manager CLIs authenticate from the user's real home, so the
+    child gets the real HOME/XDG_CONFIG_HOME back (an isolated HOME makes every
+    route unavailable). Git stays isolated through GIT_CONFIG_GLOBAL/NOSYSTEM,
+    and orcexe's own cache stays in the temporary ORCEXE_STATE_DIR.
+    """
     child_env = dict(env, PYTHONPATH=str(ROOT / "plugins" / "orcexe" / "src"))
+    for name in ("HOME", "XDG_CONFIG_HOME"):
+        if name in os.environ:
+            child_env[name] = os.environ[name]
+        else:
+            child_env.pop(name, None)
     return subprocess.run(["python3", "-m", "orcexe", *arguments],
                           cwd=repo, env=child_env, shell=False, check=False,
                           capture_output=True, text=True, timeout=timeout)
@@ -60,7 +71,10 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     def _orcexe_call(*arguments):
         return _orcexe(repo, env, *arguments, timeout=timeout)
 
-    _orcexe_call("map", "--json").check_returncode()
+    mapped = _orcexe_call("map", "--json")
+    if mapped.returncode != 0 and "manager_output_invalid" in mapped.stderr:
+        mapped = _orcexe_call("map", "--json")  # one retry for a malformed model reply
+    mapped.check_returncode()
     answered = set()
     while True:
         proposed = _orcexe_call("plan", "--goal", task["goal"], "--json")
@@ -261,6 +275,7 @@ def _isolated_env(directory):
         "GIT_AUTHOR_NAME": "Eval", "GIT_AUTHOR_EMAIL": email,
         "GIT_COMMITTER_NAME": "Eval", "GIT_COMMITTER_EMAIL": email,
         "GIT_TERMINAL_PROMPT": "0", "ORCEXE_LOAD_MAX": "0",
+        "ORCEXE_STATE_DIR": str(directory / "orcexe-state"),
     })
     return env
 

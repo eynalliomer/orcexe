@@ -567,6 +567,21 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
             timeout=HARNESS.ORCEXE_TIMEOUT_S)
         self.assertEqual(result.returncode, 2)
 
+    def test_cli_children_get_real_home_but_isolated_git_and_state(self):
+        self.child_patch.stop()
+        isolated = {"HOME": "/isolated/home", "XDG_CONFIG_HOME": "/isolated/home/.config",
+                    "GIT_CONFIG_GLOBAL": "/isolated/gitconfig", "ORCEXE_STATE_DIR": "/isolated/state"}
+        with mock.patch.dict(os.environ, {"HOME": "/real/home"}, clear=True), \
+                mock.patch.object(HARNESS.subprocess, "run", return_value=
+                                  subprocess.CompletedProcess([], 0, "", "")) as child:
+            HARNESS._orcexe(self.directory, isolated, "map", "--json")
+        sent = child.call_args.kwargs["env"]
+        self.assertEqual(sent["HOME"], "/real/home")
+        self.assertNotIn("XDG_CONFIG_HOME", sent)
+        self.assertEqual(sent["GIT_CONFIG_GLOBAL"], "/isolated/gitconfig")
+        self.assertEqual(sent["ORCEXE_STATE_DIR"], "/isolated/state")
+        self.assertEqual(isolated["HOME"], "/isolated/home")
+
     def test_forms_without_recommendations_or_without_progress_fail(self):
         for mode in ("no recommendation", "repeat form"):
             with self.subTest(mode=mode):
