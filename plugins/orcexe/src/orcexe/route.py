@@ -16,6 +16,7 @@ Only gather_access probes tools; route reuses that snapshot for every stage.
 from dataclasses import dataclass
 from datetime import date
 import math
+import os
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -64,6 +65,15 @@ class Roles:
 
 def _fail(key, message):
     raise ValueError("{}: {}".format(key, message))
+
+
+def forced_executor(environ=os.environ):
+    # Evaluation only (decision 036): constrain the tool, retaining its routing rules.
+    if "ORCEXE_EXECUTOR" not in environ:
+        return None
+    value = environ["ORCEXE_EXECUTOR"]
+    _choice(value, "ORCEXE_EXECUTOR", ("codex", "claude-code", "cursor"))
+    return value
 
 
 def _mapping(value, key, required=(), optional=()):
@@ -248,6 +258,10 @@ def route(stage, lane, access, roles, *, constraints=None) -> dict:
     _choice(stage, "stage", _STAGES)
     _choice(lane, "lane", _LANES)
     constraints, forced = _constraints(constraints)
+    executor = forced_executor() if stage == "executor" else None
+    if executor is not None:
+        constraints = dict(constraints, tools=[executor] if "tools" not in constraints
+                           or executor in constraints["tools"] else [])
     lanes = roles.stages.get(stage, {})
     prior_lane = lane if lane in lanes else "any"
     candidates = (forced,) if forced else lanes.get(prior_lane, ())
@@ -260,7 +274,8 @@ def route(stage, lane, access, roles, *, constraints=None) -> dict:
         by_tool[item.tool] = item
     result = dict(schema="orcexe.route.v1", stage=stage, lane=lane, tool=None,
                   family=None, model=None, effort=None, confidence="low",
-                  basis=[], skipped=[], roles_as_of=roles.as_of)
+                  basis=["constraint:env:ORCEXE_EXECUTOR=" + executor] if executor is not None else [],
+                  skipped=[], roles_as_of=roles.as_of)
     for index, candidate in enumerate(candidates):
         origin = ("constraint:force" if forced else
                   "prior:roles.yaml#{}.{}[{}]".format(stage, prior_lane, index))

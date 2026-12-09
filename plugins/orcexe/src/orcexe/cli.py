@@ -352,6 +352,13 @@ def main(argv=None):
                                  help="Anchor records no trusted point vouches for (after reviewing them)")
     args = parser.parse_args(argv)
 
+    if args.command in ("plan", "do"):
+        from orcexe import route
+        try:
+            route.forced_executor()
+        except ValueError as error:
+            parser.error(str(error))
+
     if args.command is None:
         parser.print_help()
         return exitcodes.USAGE

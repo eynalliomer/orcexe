@@ -885,6 +885,19 @@ def access(tool, family, models=None):
 class FamilyTests(unittest.TestCase):
     """Cursor serving another vendor's model counts as that vendor (standard L1 and auditor)."""
 
+    def test_forced_codex_with_only_codex_access_still_defers_without_auditor(self):
+        roles = ORIGINAL_LOAD_ROLES()
+        views = [access('codex', 'openai', {'gpt-6.1-sol': ('high',)})]
+        with mock.patch.dict(os.environ, {'ORCEXE_EXECUTOR': 'codex'}):
+            selected = route.route('executor', 'risky', views, roles)
+            self.assertEqual(selected['tool'], 'codex')
+            chosen, evidence = risky.select_auditor(selected, views, roles)
+            self.assertIsNone(chosen)
+            self.assertEqual(evidence, 'auditor: none (executor families: openai)')
+            deferred = planning.deferral([plan_task(lane='risky', route=selected)],
+                                         no_auditor={'T1': evidence})
+        self.assertEqual(deferred, [dict(id='T1', reason='no_auditor', cause=None, evidence=evidence)])
+
     def roles(self):
         candidates = (route._Candidate('claude-code', 'claude-sonnet-5-5', 'medium'),
                       route._Candidate('codex', 'gpt-6.1-sol', 'medium'))
@@ -989,6 +1002,21 @@ class RiskyPlanTests(TaskFixture):
         self.assertEqual((code, err), (0, ''), out)
         self.saved = json.loads(out)
         return self.saved
+
+    def test_forced_executor_basis_is_saved_in_plan_without_forcing_manager(self):
+        self.final.write_text(json.dumps(manager([plan_task()])))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.dict(os.environ, {'ORCEXE_EXECUTOR': 'codex'}), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(['plan', '--repo', str(self.main), '--json', '--goal', 'Fix 1 typo in README.md'])
+        self.assertEqual((code, err.getvalue()), (0, ''), out.getvalue())
+        saved = fsio.read_json(self.state / 'plan.json')
+        self.assertEqual(saved, json.loads(out.getvalue()))
+        selected = saved['tasks'][0]['route']
+        self.assertEqual(selected['tool'], 'codex')
+        self.assertEqual(selected['basis'][0], 'constraint:env:ORCEXE_EXECUTOR=codex')
+        route.validate_route(selected)
 
     def approve(self, *options):
         code, out, err = self.cli('plan', '--repo', str(self.main), '--json', '--approve', self.saved['plan_id'],

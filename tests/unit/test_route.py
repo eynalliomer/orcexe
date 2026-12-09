@@ -359,6 +359,86 @@ class RouteTests(unittest.TestCase):
             validate_route(unseen)
 
 
+class ExecutorEnvironmentTests(unittest.TestCase):
+    def setUp(self):
+        self.roles = load_roles()
+        self.access = [SEEN, Access("claude-code", "anthropic", True, "ok", None, None, None),
+                       Access("cursor", "cursor", True, "ok", None, None, None)]
+
+    def assert_executor(self, tool):
+        for lane in ("fast", "standard", "risky", "any"):
+            with self.subTest(lane=lane):
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    expected = route("executor", lane, self.access, self.roles, constraints={"tools": [tool]})
+                with mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": tool}):
+                    selected = route("executor", lane, self.access, self.roles)
+                expected["basis"].insert(0, "constraint:env:ORCEXE_EXECUTOR=" + tool)
+                self.assertEqual(selected, expected)
+                validate_route(selected)
+
+    def test_codex(self):
+        self.assert_executor("codex")
+
+    def test_claude_code(self):
+        self.assert_executor("claude-code")
+
+    def test_cursor(self):
+        self.assert_executor("cursor")
+
+    def test_unknown_and_empty_values_raise(self):
+        for value in ("unknown", "", "CODEX", " codex "):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": value}), \
+                    self.assertRaisesRegex(ValueError, "ORCEXE_EXECUTOR: expected one of codex, claude-code, cursor"):
+                route("executor", "fast", self.access, self.roles)
+
+    def test_other_stages_ignore_even_invalid_values(self):
+        for stage in ("manager", "evaluator", "auditor"):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                expected = route(stage, "any", self.access, self.roles)
+            for value in ("codex", "claude-code", "cursor", "unknown", ""):
+                with self.subTest(stage=stage, value=value), \
+                        mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": value}):
+                    self.assertEqual(route(stage, "any", self.access, self.roles), expected)
+
+    def test_intersects_caller_tools_and_preserves_all_inputs(self):
+        for tools, expected in ((["codex", "cursor"], "codex"), (["cursor"], None), ([], None)):
+            constraints = {"tools": tools, "deny_models": [FIRST], "exclude_families": ["unrelated"]}
+            before = copy.deepcopy((self.access, constraints))
+            with self.subTest(tools=tools), mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": "codex"}):
+                selected = route("executor", "fast", self.access, self.roles, constraints=constraints)
+            self.assertEqual(selected["tool"], expected)
+            if expected:
+                self.assertEqual(selected["model"], SECOND)
+            self.assertEqual((self.access, constraints), before)
+
+    def test_existing_filters_force_and_effort_rules_still_apply(self):
+        cases = [(replace(SEEN, auth="missing"), {}, "auth_missing"),
+                 (replace(SEEN, models={}), {}, "model_unavailable"),
+                 (replace(SEEN, quota_allowed=False), {}, "quota_exhausted"),
+                 (SEEN, {"exclude_families": ["openai"]}, "family_excluded"),
+                 (SEEN, {"deny_models": [FIRST, SECOND]}, "model_denied")]
+        with mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": "codex"}):
+            for observed, constraints, reason in cases:
+                with self.subTest(reason=reason):
+                    selected = route("executor", "fast", [observed] + self.access[1:], self.roles,
+                                     constraints=constraints)
+                    self.assertIsNone(selected["tool"])
+                    self.assertEqual(selected["skipped"][0]["reason"], reason)
+            constraints = {"force": {"tool": "claude-code", "model": "claude-sonnet-5-5", "effort": "high"}}
+            before = copy.deepcopy(constraints)
+            selected = route("executor", "fast", self.access, self.roles, constraints=constraints)
+            self.assertEqual(selected["reason"], "forced_unavailable")
+            self.assertEqual(selected["skipped"], [dict(candidate="claude-code/claude-sonnet-5-5",
+                                                       reason="tool_not_allowed")])
+            self.assertEqual(constraints, before)
+            constraints = {"force": {"tool": "codex", "model": "live-only", "effort": "high"}}
+            selected = route("executor", "fast", [replace(SEEN, models={"live-only": ("low", "xhigh")})],
+                             self.roles, constraints=constraints)
+            self.assertEqual((selected["model"], selected["effort"]), ("live-only", "low"))
+            self.assertIn("constraint:force", selected["basis"])
+            self.assertIn("effort_adjusted:high->low", selected["basis"])
+
+
 class GatherAccessTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="route-access-")

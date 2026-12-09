@@ -21,6 +21,7 @@ PLUGIN = ROOT / "plugins" / "orcexe"
 LAUNCHER = PLUGIN / "bin" / "orcexe"
 
 from orcexe import exitcodes, gitutil
+from tests.unit import test_do
 
 
 class CliTests(unittest.TestCase):
@@ -144,6 +145,48 @@ class CliTests(unittest.TestCase):
                 result = self.run_module(*arguments)
                 self.assertEqual(result.returncode, 2)
 
+    def test_invalid_executor_environment_fails_before_dispatch_or_state(self):
+        from orcexe import cli
+        with tempfile.TemporaryDirectory(prefix="orcexe-invalid-executor-") as directory:
+            commands = (["plan", "--goal", "example"], ["plan", "--approve", "p"],
+                        ["plan", "--run", "p"], ["do", "task"])
+            for value in ("unknown", ""):
+                for arguments in commands:
+                    with self.subTest(value=value, arguments=arguments), \
+                            mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": value}), \
+                            mock.patch("orcexe.do.run_do") as run_do, \
+                            mock.patch("orcexe.newproject.ensure_initial_commit") as initial_commit, \
+                            mock.patch("orcexe.planning.plan_command") as plan, \
+                            mock.patch("orcexe.planrun.run_command") as run_plan, \
+                            mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                            mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                            self.assertRaises(SystemExit) as error:
+                        cli.main(arguments + ["--repo", directory])
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("usage: orcexe", err.getvalue())
+                    self.assertEqual([line for line in err.getvalue().splitlines() if "error:" in line],
+                                     ["orcexe: error: ORCEXE_EXECUTOR: expected one of codex, claude-code, cursor"])
+                    self.assertNotIn("Traceback", err.getvalue())
+                    for command in (run_do, initial_commit, plan, run_plan):
+                        command.assert_not_called()
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_executor_environment_is_hidden_and_other_commands_ignore_it(self):
+        from orcexe import cli
+        with mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": "unknown"}):
+            with mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(cli.main(["version"]), 0)
+            for arguments in (["--help"], ["plan", "--help"], ["do", "--help"]):
+                with self.subTest(arguments=arguments), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                        self.assertRaises(SystemExit) as error:
+                    cli.main(arguments)
+                self.assertEqual(error.exception.code, 0)
+                self.assertNotIn("ORCEXE_EXECUTOR", out.getvalue())
+        for path in (ROOT / "README.md", PLUGIN / "skills/orcexe/SKILL.md"):
+            self.assertNotIn("ORCEXE_EXECUTOR", path.read_text())
+
     def setUp(self):
         with (PLUGIN / ".claude-plugin" / "plugin.json").open(encoding="utf-8") as handle:
             self.version = json.load(handle)["version"]
@@ -226,6 +269,27 @@ class CliTests(unittest.TestCase):
                 env=dict(os.environ, ORCEXE_LOAD_MAX="0"),
             )
         self.assert_version(result)
+
+
+class ForcedExecutorDoTests(test_do.DoFixture):
+    def test_forcing_is_recorded_in_do_summary_and_dispatch_ledger(self):
+        from orcexe import cli, do, route
+        basis = "constraint:env:ORCEXE_EXECUTOR=codex"
+        out = io.StringIO()
+        views = [route.Access("codex", "openai", True, "ok", None, None, None)]
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.dict(os.environ, {"ORCEXE_EXECUTOR": "codex"}), \
+                mock.patch.object(route, "gather_access", return_value=views), \
+                mock.patch.object(do, "CodexAdapter", side_effect=self.adapter), redirect_stdout(out):
+            code = cli.main(["do", test_do.FAST, "--repo", str(self.repo), "--json"])
+        result = json.loads(out.getvalue())
+        self.assertEqual(code, self.accepted_code, result)
+        self.check(result, "accepted", exitcodes.OK)
+        self.assertEqual(result["route"]["basis"][0], basis)
+        route.validate_route(result["route"])
+        dispatched = next(record for record in self.log().records() if record["event"] == "task.dispatched")
+        self.assertEqual(dispatched["data"]["route_basis"], "; ".join(result["route"]["basis"]))
+        self.assertIn(basis, dispatched["data"]["route_basis"])
 
 
 class DoLockCleanupTests(unittest.TestCase):
