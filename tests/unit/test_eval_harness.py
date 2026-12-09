@@ -647,6 +647,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                 result = HARNESS.run_once(HARNESS.parse_args([
                     "--fixture", "f1-web", "--task", "T1", "--executor", "cursor"]))
                 self.assertTrue(result["error"].startswith("CalledProcessError:"))
+                self.assertIn("| stderr: offline refusal", result["error"])
                 self.assertIsNone(result["accepted"])
         self.assertTrue(all(not repo.parent.exists() for repo in self.repos))
 

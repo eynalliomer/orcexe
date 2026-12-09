@@ -44,6 +44,11 @@ class HiddenAcceptanceTests(unittest.TestCase):
                     self.assertFalse(HARNESS.run_acceptance(repo, task, None, None),
                                      "hidden acceptance must be red on the base")
 
+    def test_missing_research_output_is_rejected_not_an_error(self):
+        task = dict(acceptance=dict(compare_answers=dict(output="results/none.json", ids=["f4-005"])))
+        with tempfile.TemporaryDirectory() as raw:
+            self.assertFalse(HARNESS.run_acceptance(Path(raw), task, None, {"f4-005": {}}))
+
     def test_unsafe_or_missing_hidden_paths_are_rejected(self):
         task = dict(id="T9", acceptance=dict(argv=["python3"], hidden=["../x.py"]))
         with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr"), \

@@ -351,6 +351,8 @@ def run_acceptance(repo, task, env, reference):
                                    capture_output=True, text=True, timeout=TIMEOUT_S)
         return completed.returncode == 0
     comparison = acceptance["compare_answers"]
+    if not (repo / comparison["output"]).is_file():
+        return False  # nothing written is a rejected answer, not a harness error
     answers = _read_json(repo / comparison["output"])
     for identifier in comparison["ids"]:
         answer = answers.get(identifier)
@@ -401,6 +403,10 @@ def run_once(args):
                 checkout, args.task_spec, env, args.reference)
     except Exception as exc:
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
+        stderr = getattr(exc, "stderr", None)
+        if isinstance(stderr, str) and stderr.strip():
+            # orcexe states its reason on stderr; keep the last lines, bounded.
+            result["error"] += " | stderr: " + " / ".join(stderr.strip().splitlines()[-3:])[-400:]
     finally:
         try:
             prune_codex_trust(temporary_root)
