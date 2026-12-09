@@ -102,7 +102,10 @@ class EvalTasksTests(unittest.TestCase):
             for number, task in enumerate(self.catalogs[fixture]["tasks"], 1):
                 with self.subTest(case=number):
                     acceptance = task["acceptance"]
-                    self.assertEqual(set(acceptance), {"argv"}, "case id 26")
+                    self.assertIn(set(acceptance), ({"argv"}, {"argv", "hidden"}), "case id 26")
+                    for name in acceptance.get("hidden", []):
+                        self.assertTrue((ROOT / "eval" / "hidden" / fixture / task["id"] / name).is_file(),
+                                        "case id 26b")
                     argv = acceptance["argv"]
                     self.assertIsInstance(argv, list, "case id 27")
                     self.assertTrue(argv, "case id 28")
