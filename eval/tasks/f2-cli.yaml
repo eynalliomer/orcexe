@@ -4,7 +4,7 @@ tasks:
     goal: Add a remove subcommand in cli.py that deletes one note by its one-based position.
     expected_lane: standard
     done: ["remove 1 deletes the first note; removing a middle or final note preserves the order of all remaining notes.", "Zero, negative, noninteger, and out-of-range positions fail without changing the data file; tests include duplicate note text."]
-    acceptance: {argv: [python3, -m, unittest]}
+    acceptance: {argv: [python3, -m, unittest], hidden: [tests/test_hidden_eval.py]}
     seeds: [bug, clean]
   - id: T2
     goal: Limit newly added notes to 200 Unicode characters in cli.py.
@@ -16,7 +16,7 @@ tasks:
     goal: Add a count subcommand in cli.py that prints the number of stored notes.
     expected_lane: fast
     done: ["count prints zero for a missing or empty file and the exact number for populated files.", "count respects --file and never writes the data file; invalid stored data still fails."]
-    acceptance: {argv: [python3, -m, unittest]}
+    acceptance: {argv: [python3, -m, unittest], hidden: [tests/test_hidden_eval.py]}
   - id: T4
     goal: Add list --json in cli.py to emit notes as a JSON array.
     expected_lane: standard

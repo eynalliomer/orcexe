@@ -16,3 +16,9 @@ PYTHONPATH=plugins/orcexe/src python3 eval/run_eval.py \
 - Tohumlar yalnız `eval/seeded/` altındaki yamalarda; fixture'lar temiz kalır.
 - Planlayıcı soru sorarsa betik kullanıcının yerine şöyle cevaplar: önerilen seçenek; yoksa orcexe'nin
   varsayılanı olan ilk seçenek; seçenek yoksa serbest metin "No preference; use your best judgement.".
+- Gizli kabul: görevin `acceptance.hidden` dosyaları `eval/hidden/<fixture>/<görev>/` altında durur,
+  koşudan **sonra** repoya kopyalanır (aynı adlı dosyayı ezer) ve tabanda kırmızı olmaları
+  `tests/unit/test_eval_hidden.py` ile denetlenir. Gizli testi olmayan kod görevi tabanda da geçer;
+  ölçüme alınmaz.
+- Riskli şerit: sözleşme onayı yalnız Ömer'indir (`orcexe task --approve-contract`); betik onaylamaz,
+  riskli şeride düşen görev 0 denemeyle `awaiting_approval` kalır.

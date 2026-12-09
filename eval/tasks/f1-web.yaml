@@ -10,7 +10,7 @@ tasks:
     goal: Add list() to ItemStore in src/items.ts, returning items in insertion order.
     expected_lane: standard
     done: ["Empty and populated stores return the expected ordered arrays.", "Mutating the returned array or its items cannot change stored data; deleted items are absent."]
-    acceptance: {argv: [node, --test, "tests/*.test.ts"]}
+    acceptance: {argv: [node, --test, "tests/*.test.ts"], hidden: [tests/hidden-eval.test.ts]}
   - id: T3
     goal: Validate titles on ItemStore create and update in src/items.ts.
     expected_lane: standard

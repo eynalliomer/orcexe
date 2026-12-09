@@ -236,7 +236,14 @@ def parse_args(argv=None):
                 raise ValueError("seed patch is missing: " + filename)
         acceptance = args.task_spec["acceptance"]
         args.reference = None
-        if set(acceptance) == {"argv"}:
+        args.hidden = []
+        if set(acceptance) in ({"argv"}, {"argv", "hidden"}):
+            for name in acceptance.get("hidden", []):
+                relative = Path(name)
+                if (not isinstance(name, str) or relative.is_absolute() or ".." in relative.parts
+                        or not (EVAL_DIR / "hidden" / args.fixture / args.task / relative).is_file()):
+                    raise ValueError("hidden acceptance file is missing or unsafe: " + str(name))
+                args.hidden.append(name)
             command = acceptance["argv"]
             if (not isinstance(command, list) or not command or
                     any(not isinstance(arg, str) or not arg.strip() or "\0" in arg
@@ -291,6 +298,16 @@ def _git(repo, env, *arguments):
     return subprocess.run(["git", *arguments], cwd=repo, env=env,
                           shell=False, check=True, capture_output=True,
                           text=True, timeout=TIMEOUT_S)
+
+
+def copy_hidden(repo, fixture, task_id, names):
+    """Place held-out acceptance files after the run; they win over same-named files."""
+    for name in names:
+        target = repo / name
+        if target.is_symlink():
+            target.unlink()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(EVAL_DIR / "hidden" / fixture / task_id / name, target)
 
 
 def run_acceptance(repo, task, env, reference):
@@ -354,6 +371,7 @@ def run_once(args):
             checkout = Path(observed.get("worktree") or repo).resolve()
             if not checkout.is_dir() or directory.resolve() not in checkout.parents:
                 raise ValueError("executor worktree must be inside the temporary directory")
+            copy_hidden(checkout, args.fixture, args.task, getattr(args, "hidden", []))
             result["accepted"] = run_acceptance(
                 checkout, args.task_spec, env, args.reference)
     except Exception as exc:

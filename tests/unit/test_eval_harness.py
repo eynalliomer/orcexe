@@ -38,6 +38,7 @@ class EvalHarnessTests(unittest.TestCase):
         shutil.copytree(ROOT / "eval" / "fixtures", self.eval_dir / "fixtures")
         shutil.copytree(ROOT / "eval" / "tasks", self.eval_dir / "tasks")
         shutil.copytree(ROOT / "eval" / "seeded", self.eval_dir / "seeded")
+        shutil.copytree(ROOT / "eval" / "hidden", self.eval_dir / "hidden")
         self.out = self.directory / "nested" / "results"
         self.home = self.directory / "real-home"
         self.home.mkdir()
