@@ -61,6 +61,12 @@ def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S):
                           capture_output=True, text=True, timeout=timeout)
 
 
+def goal_text(task):
+    """The goal plus its done criteria: hidden checks may only test what was asked."""
+    done = [item.strip() for item in task.get("done", []) if item.strip()]
+    return task["goal"] + (" Done when: " + " ".join(done) if done else "")
+
+
 def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     """Drive CLI-owned state with the executor forced through ORCEXE_EXECUTOR.
 
@@ -80,7 +86,7 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     _orcexe_call("map", "--json").check_returncode()
     answered = set()
     while True:
-        proposed = _orcexe_call("plan", "--goal", task["goal"], "--json")
+        proposed = _orcexe_call("plan", "--goal", goal_text(task), "--json")
         if proposed.returncode == 0:
             break
         if (proposed.returncode != 2 or

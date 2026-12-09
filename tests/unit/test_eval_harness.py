@@ -530,8 +530,11 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["attempts"], 2)
                 self.assertIs(result["accepted"], True)
                 self.assertIsNone(result["l2_findings"])
-                goal = HARNESS.parse_args(["--fixture", fixture, "--task", "T1",
-                                           "--executor", "codex"]).task_spec["goal"]
+                spec = HARNESS.parse_args(["--fixture", fixture, "--task", "T1",
+                                           "--executor", "codex"]).task_spec
+                goal = HARNESS.goal_text(spec)
+                self.assertTrue(goal.startswith(spec["goal"] + " Done when: "))
+                self.assertTrue(all(item in goal for item in spec["done"]))
                 self.assertEqual([call[0] for call in self.calls],
                                  ["map", "plan", "answer", "plan", "answer", "plan", "plan", "plan"])
                 self.assertEqual(self.calls[1], ("plan", "--goal", goal, "--json"))
