@@ -1,6 +1,5 @@
 """Header-only observations and byte-preserving cleanup in private Codex homes."""
 
-import fcntl
 import json
 import multiprocessing
 import os
@@ -10,6 +9,13 @@ import sys
 import tempfile
 import time
 import unittest
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock; those tests are skipped below.
+    fcntl = None
+
+NEEDS_FLOCK = unittest.skipIf(fcntl is None, "fcntl.flock is POSIX-only")
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -293,6 +299,7 @@ class TrustTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in data["entries"]], ["TL-0001", "TL-0002"])
         self.assertEqual(stat.S_IMODE(self.ledger.stat().st_mode), 0o600)
 
+    @NEEDS_FLOCK
     def test_record_holds_flock_through_load_and_atomic_write(self):
         lock = self.ledger.with_name(self.ledger.name + ".lock")
 
@@ -340,6 +347,7 @@ class TrustTests(unittest.TestCase):
         data = trust.validate(json.loads(self.ledger.read_text()))
         self.assertEqual([e["key"] for e in data["entries"]], ["recovered"])
 
+    @NEEDS_FLOCK
     def test_record_times_out_on_held_flock_and_closes_descriptor(self):
         self.ledger.parent.mkdir(parents=True)
         lock = self.ledger.with_name(self.ledger.name + ".lock")
@@ -359,6 +367,7 @@ class TrustTests(unittest.TestCase):
             self.assertFalse(self.ledger.exists())
         self.assertEqual(self.record("later")[0]["id"], "TL-0001")
 
+    @NEEDS_FLOCK
     def test_record_releases_flock_and_closes_descriptor_on_error(self):
         with mock.patch.object(trust, "_record", side_effect=trust.TrustError("record failed")), \
                 mock.patch.object(trust.os, "close", wraps=os.close) as closed:
