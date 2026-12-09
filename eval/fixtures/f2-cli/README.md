@@ -13,5 +13,5 @@ in the current directory. A missing file is treated as an empty list;
 `add` creates it. Invalid existing data produces an argparse error and is
 left unchanged.
 
-Run the repository's `tests.unit.test_eval_fixture_f2_cli` test to copy this
-fixture to a temporary directory and run `python -m unittest` there.
+Run the tests with `python -m unittest` in this directory. Changes to the CLI
+should update or extend `tests/test_cli.py` to match.
