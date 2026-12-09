@@ -134,7 +134,9 @@ class RubricTests(unittest.TestCase):
             self.assertIsNone(task_l1.select_evaluator(dict(tool='codex', model='same'), {})['tool'])
 
 
-class EvaluatorTests(TaskFixture):
+class EvaluatorFixture(TaskFixture):
+    """Evaluator helpers without tests, so subclasses do not re-run EvaluatorTests."""
+
     def evaluator(self, outputs, tool='claude-code', scenario='success'):
         payloads = self.directory / (tool + '-payloads.json')
         payloads.write_text(json.dumps([json.dumps(v) if isinstance(v, dict) else v for v in outputs]))
@@ -161,6 +163,8 @@ class EvaluatorTests(TaskFixture):
     def l1_receipts(self):
         return list((self.main / '.orcexe/runs').glob('*/attempt-*/l1/result.json'))
 
+
+class EvaluatorTests(EvaluatorFixture):
     def test_all_pass_accepts_with_isolated_manager_profile_and_ledger(self):
         self.evaluator([rubric()])
         copies = []
@@ -418,7 +422,7 @@ def basis_form(*pairs):
     return dict(tasks=tasks, weakest=max((b for _, b in pairs), key=order.index))
 
 
-class FallbackAndMemoryTests(EvaluatorTests):
+class FallbackAndMemoryTests(EvaluatorFixture):
     X = {'src/app.py': APP.replace('1', '2'), 'tests/test_app.py': TEST.replace('1', '2')}
     Y = {'tests/test_app.py': TEST.replace('1', '2') + '\n# reviewed edge case\n'}
 
