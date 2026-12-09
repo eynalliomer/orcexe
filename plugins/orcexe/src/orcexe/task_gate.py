@@ -73,6 +73,10 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
     directory = Path(run_dir)
     result = dict(schema='orcexe.task.gate.v1', verdict='failed', checks=[],
                   tree=observed['tree'], files=observed['files'])
+    try:
+        total_timeout_s = gate_lite.total_budget(commands, total_timeout_s)
+    except (TypeError, ValueError):
+        pass
     deadline = time.monotonic() + total_timeout_s
     cache_dir = None
 

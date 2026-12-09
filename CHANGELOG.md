@@ -1,5 +1,13 @@
 ## Unreleased
 
+### Per-command timeout for slow test suites.
+
+- A `.orcexe/commands.yaml` entry may set `timeout_s` (1–7200 seconds; default stays 600). The gate and L0 use it per command and lengthen their total deadline to fit, so a long suite under load no longer ends as `runner_count_not_seen` and an exhausted task after code that already passed the gate.
+
+### Evaluation harness forces the executor.
+
+- `eval/run_eval.py --executor` now reaches routing through the undocumented `ORCEXE_EXECUTOR` variable (evaluation only), and `--timeout` bounds each orcexe call (default 3600 s).
+
 ## 0.5.0 — 2026-12-08 (local; not published)
 
 ### T119 — Clearer answer hint for free-text questions.

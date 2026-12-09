@@ -1484,6 +1484,26 @@ class DetectionTests(GitFixture):
         self.assertEqual(gl.detect_commands(linked, base),
                          [gl.Command("explicit", ["python3", "-V"], ".orcexe/commands.yaml")])
 
+    def test_command_timeout_is_parsed_validated_and_budgeted(self):
+        base = self.define({"Makefile": "test:\n"})
+        GateTests.write(self.main, ".orcexe/commands.yaml",
+                        "version: 1\ncommands: [{id: slow, argv: [python3, -V], timeout_s: 1500}]\n")
+        commands = gl.detect_commands(self.main, base)
+        self.assertEqual(commands, [gl.Command("slow", ["python3", "-V"],
+                                               ".orcexe/commands.yaml", 1500)])
+        self.assertEqual(gl.command_limit(commands[0], 600), 1500)
+        self.assertEqual(gl.command_limit(gl.Command("x", ["y"]), 600), 600)
+        self.assertEqual(gl.total_budget(commands, 1800), 1800)
+        self.assertEqual(gl.total_budget(commands, 1800, runs=2), 3300)
+        self.assertEqual(gl.total_budget([gl.Command("x", ["y"])], 1800, runs=2), 1800)
+        for value in ("0", "7201", "1.5", "true", "slow"):
+            with self.subTest(value=value):
+                GateTests.write(self.main, ".orcexe/commands.yaml",
+                                "version: 1\ncommands: [{id: slow, argv: [python3], timeout_s: "
+                                + value + "}]\n")
+                with self.assertRaisesRegex(ValueError, "timeout_s"):
+                    gl.detect_commands(self.main, base)
+
     def test_static_test_floor_language_table(self):
         for name, text, tests, skips in (
             ("a.py", "@" + "unittest." + "skip('x')\n@" + "pytest.mark." + "skipif(True)\n@"

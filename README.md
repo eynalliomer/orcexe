@@ -1078,7 +1078,9 @@ count as test commands when the command `id` and `argv` together match
 `(?:^|[-_/ .])(?:test|tests|pytest|unittest)(?:$|[-_/ .])` over
 `id + ' ' + joined argv`). Only those commands supply red-first and
 `test_count_dropped` runtime evidence; name checks accordingly (for example
-`id: unit-tests` with `argv: [python3, -m, pytest]`). L0 shares slop's check detector: Python `assert`, calls
+`id: unit-tests` with `argv: [python3, -m, pytest]`). A slow suite may declare `timeout_s: <1..7200>` on its entry
+(default 600 s per command); the gate and L0 raise their total deadline to
+fit (L0 allows a base and a red run). L0 shares slop's check detector: Python `assert`, calls
 starting with `assert`/`expect`/`should`/`verify` on any receiver, `fail` calls,
 exception-check contexts, and `raise`/`throw` in the test body count as checks.
 This includes Deno std assertions, XCTest `XCTAssert*`/`XCTFail` and Swift

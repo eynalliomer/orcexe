@@ -77,6 +77,23 @@ class Command:
     id: str
     argv: list
     source_path: str = None
+    timeout_s: int = None
+
+
+MAX_COMMAND_TIMEOUT_S = 7200
+
+
+def command_limit(command, default):
+    """A project may raise or lower one command's timeout in commands.yaml."""
+    value = getattr(command, "timeout_s", None)
+    return default if value is None else value
+
+
+def total_budget(commands, default_total, runs=1, margin=300):
+    """Keep the total deadline above the slowest declared command's runs."""
+    longest = max((c.timeout_s for c in commands or ()
+                   if getattr(c, "timeout_s", None) is not None), default=None)
+    return default_total if longest is None else max(default_total, runs * longest + margin)
 
 
 class _ConfigError(ValueError):
@@ -117,6 +134,10 @@ def _commands(commands):
             raise _ConfigError("commands.argv")
         if command.source_path is not None and not _path(command.source_path):
             raise _ConfigError("commands.source_path")
+        if command.timeout_s is not None and (
+                type(command.timeout_s) is not int
+                or not 1 <= command.timeout_s <= MAX_COMMAND_TIMEOUT_S):
+            raise _ConfigError("commands.timeout_s")
     return commands
 
 
@@ -328,13 +349,16 @@ def _detect(repo_path, base_commit, deadline=None):
             raise _ConfigError("commands")
         commands = []
         for item in data["commands"]:
-            if not isinstance(item, dict) or set(item) != {"id", "argv"}:
+            if (not isinstance(item, dict) or not {"id", "argv"} <= set(item)
+                    or not set(item) <= {"id", "argv", "timeout_s"}):
                 key = next((k for k in ("id", "argv") if not isinstance(item, dict)
                             or k not in item), None)
                 if key is None:
-                    key = redact_text(str(next(k for k in item if k not in {"id", "argv"})))[:64]
+                    key = redact_text(str(next(k for k in item
+                                               if k not in {"id", "argv", "timeout_s"})))[:64]
                 raise _ConfigError("commands." + key)
-            commands.append(Command(item["id"], item["argv"], ".orcexe/commands.yaml"))
+            commands.append(Command(item["id"], item["argv"], ".orcexe/commands.yaml",
+                                    item.get("timeout_s")))
         return _commands(commands)
 
     _, listing = _git(repo_path, "ls-tree", "-r", "--name-only", "-z", base_commit,
@@ -1111,7 +1135,8 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
             observations.append(command.id + ": not_seen (" + unavailable + ")")
             _write_log(directory, command.id, "not_seen: " + unavailable + "\n", mode=0o600)
             continue
-        command = Command(command.id, python_argv(command.argv, interpreter), command.source_path)
+        command = Command(command.id, python_argv(command.argv, interpreter), command.source_path,
+                          command.timeout_s)
         if not shutil.which(command.argv[0], path=env.get("PATH", os.defpath)):
             missing = True
             observations.append(command.id + ": not_seen (binary_missing)")
@@ -1131,7 +1156,7 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
             else:
                 output.append(line + "\n")
 
-        limit = min(timeout, remaining)
+        limit = min(command_limit(command, timeout), remaining)
         result = isolation.run(list(command.argv), cwd=str(path), env=env,
                           timeout_s=limit, stall_s=None,
                           on_line=capture, on_stderr_line=capture,
@@ -1224,6 +1249,11 @@ def gate(*, repo_path, worktree, classification, run_result, run_dir,
         _require(type(diff_line_limit) is int and diff_line_limit >= 0, 'diff_line_limit')
         _require(type(added_byte_limit) is int and added_byte_limit >= 0, 'added_byte_limit')
         _require(type(retry) is bool, 'retry')
+        if commands is not None:
+            try:
+                total_timeout_s = total_budget(_commands(commands), total_timeout_s)
+            except (TypeError, ValueError):
+                pass  # invalid commands are reported by the project check itself
         deadline = time.monotonic() + total_timeout_s
         changes, files, versions, verified = [], [], [], {}
         scope_problem = None

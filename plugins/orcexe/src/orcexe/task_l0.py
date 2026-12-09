@@ -381,7 +381,8 @@ def _tests(commands, checkout, directory, timeout, deadline, scratch, interprete
             if size <= 1024 * 1024:
                 lines.append(line + '\n')
         observed = isolation.run(gate_lite.python_argv(command.argv, interpreter), cwd=str(checkout), env=env,
-                            timeout_s=max(.001, min(timeout, deadline - time.monotonic())),
+                            timeout_s=max(.001, min(gate_lite.command_limit(command, timeout),
+                                                     deadline - time.monotonic())),
                             stall_s=None, on_line=capture, on_stderr_line=capture,
                             kill_grace_s=min(.1, timeout), max_line_bytes=1048576)
         complete = (observed.status == 'exited' and not observed.pipes_held
@@ -450,6 +451,11 @@ def _skip_added(observed, blobs, texts=None, before_texts=None):
 def run_l0(*, repo_path, worktree, observed, commands, gate, run_dir,
            command_timeout_s=600, total_timeout_s=1800):
     directory = Path(run_dir) / 'l0'
+    try:
+        # Base and red runs each take up to one declared command timeout.
+        total_timeout_s = gate_lite.total_budget(commands, total_timeout_s, runs=2)
+    except (TypeError, ValueError):
+        pass
     deadline = time.monotonic() + total_timeout_s
     checks = []
     def check(identifier, status, detail):

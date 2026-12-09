@@ -336,6 +336,30 @@ class CountTests(unittest.TestCase):
                 self.assertTrue(task_l0._skip_added(observed, blobs))
 
 
+class CommandTimeoutTests(unittest.TestCase):
+    def test_declared_command_timeout_replaces_default_within_deadline(self):
+        import tempfile, time
+        from types import SimpleNamespace
+        seen = []
+        def run(*args, **kwargs):
+            seen.append(kwargs['timeout_s'])
+            kwargs['on_line']('Ran 1 test in 0.1s')
+            kwargs['on_line']('OK')
+            return SimpleNamespace(status='exited', pipes_held=False, truncated_lines=False, returncode=0)
+        slow = gate_lite.Command('unittest', ['python3', '-m', 'unittest'], None, 1200)
+        plain = gate_lite.Command('unittest', ['python3', '-m', 'unittest'])
+        with tempfile.TemporaryDirectory() as raw, mock.patch.object(task_l0.isolation, 'run', side_effect=run):
+            root = Path(raw)
+            task_l0._tests([slow], root, root, 600, time.monotonic() + 5000, root)
+            task_l0._tests([plain], root, root, 600, time.monotonic() + 5000, root)
+            task_l0._tests([slow], root, root, 600, time.monotonic() + 100, root)
+        self.assertGreater(seen[0], 1100)
+        self.assertLessEqual(seen[0], 1200)
+        self.assertLessEqual(seen[1], 600)
+        self.assertGreater(seen[1], 500)
+        self.assertLessEqual(seen[2], 100)
+
+
 class L0Tests(TaskFixture):
     def receipts(self):
         return [json.loads(p.read_text()) for p in sorted(
