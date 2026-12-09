@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Done criteria no longer depend on git history.
+
+- The planner is told never to write done criteria that require commits, commit messages, branches, pushes or tags (the CLI commits accepted work), and the L1 evaluator judges any such wording by the change itself. Executors such as Codex cannot commit in their sandbox, so these criteria used to fail every attempt.
+
 ### Plan run names the specific refusal.
 
 - `orcexe plan --run` now shows a task's specific cause next to a broad reason in this run's output, e.g. `T6: blocked (0 attempts) contract_unapproved (do_not_touch_conflict: CHANGELOG.md)`; JSON tasks carry it as `detail`. The ledger is unchanged, so `--status` still shows only the reason.

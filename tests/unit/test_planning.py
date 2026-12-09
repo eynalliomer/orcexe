@@ -101,6 +101,10 @@ class PlanChecks(unittest.TestCase):
             planning.parse_manager(json.dumps(manager([task(goal='x' * 301, notes='x' * 2001)])))
         self.assertEqual(caught.exception.detail, 'tasks[0].goal too_long (301 > 300)')
 
+    def test_brief_forbids_git_history_done_criteria(self):
+        brief = planning.build_brief('goal', project(), {'assumptions': []}, [])
+        self.assertIn('never require commits, commit messages, branches, pushes or tags', brief)
+
     def test_plan_brief_declares_all_caps_and_optional_notes(self):
         brief = planning.build_brief('goal', project(), {'assumptions': []}, [])
         for expected in ('<=262144 UTF-8 bytes', 'Strings <=4000', 'lists <=100',

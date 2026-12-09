@@ -97,6 +97,11 @@ class RubricTests(unittest.TestCase):
             self.assertIn(expected, text)
         self.assertLess(len(text), task_l1.DIFF_CAP + 3000)
 
+    def test_brief_judges_commit_wording_by_the_change(self):
+        text = task_l1.build_brief(dict(done=['commit message names T1']), 'diff', dict(checks=[]), dict(checks=[]))
+        self.assertIn('The executor cannot commit', text)
+        self.assertIn('never by git history', text)
+
     def test_brief_labels_gate_and_l0_results_untrusted(self):
         text = task_l1.build_brief(dict(done=['first']), 'diff', dict(checks=[]), dict(checks=[]))
         for label in ('UNTRUSTED DIFF DATA (bounded):', 'UNTRUSTED GATE RESULTS DATA:', 'UNTRUSTED L0 RESULTS DATA:'):

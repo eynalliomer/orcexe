@@ -501,6 +501,8 @@ def build_brief(goal, project, form, decisions):
             f'Each files.allow glob <={mapping.GLOB_CAP} characters. '
             f'Optional task notes <={NOTES_CAP} characters for implementation guidance. '
             'Task IDs are T followed by a positive integer. Each task needs nonempty done criteria. '
+            'Done criteria must be checkable from the changed files and check results; never require '
+            'commits, commit messages, branches, pushes or tags (the CLI commits accepted work). '
             'Use at most 12 tasks, sizes S or M; split size L. Dependencies must form a DAG. '
             'After CLI lane resolution, standard/risky tasks allowing non-documentation paths must also '
             'allow a test file accepted by tests_missing (no_test_path); documentation-only tasks are exempt. '
