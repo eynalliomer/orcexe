@@ -25,8 +25,7 @@ READ_QUOTA = HARNESS.read_quota
 FIELDS = {
     "fixture", "task", "executor", "model", "seed", "expected_lane", "actual_lane",
     "accepted", "attempts", "duration_s", "quota_used_pct_before",
-    "quota_used_pct_after", "l2_findings", "error",
-}
+    "quota_used_pct_after", "l2_findings", "error", "lane_basis"}
 
 
 class EvalHarnessTests(unittest.TestCase):
@@ -664,7 +663,7 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
         observed = HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "claude", env)
         self.assertEqual(observed, {"model": None, "actual_lane": "risky", "attempts": None,
                                     "l2_findings": None, "worktree": None,
-                                    "error": None})
+                                    "error": None, "lane_basis": ["generated-T2:risky:"]})
 
     def test_malformed_manager_reply_is_retried_once_per_call(self):
         directory = self.directory / "retry"

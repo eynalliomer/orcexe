@@ -39,6 +39,7 @@ RESULT_FIELDS = (
     "fixture", "task", "executor", "model", "seed", "expected_lane",
     "actual_lane", "accepted", "attempts", "duration_s",
     "quota_used_pct_before", "quota_used_pct_after", "l2_findings", "error",
+    "lane_basis",
 )
 
 
@@ -128,7 +129,11 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     observed = dict(model=None, actual_lane=next(iter(lanes)) if len(lanes) == 1 else None,
                     attempts=sum(attempts) if attempts and all(
                         type(count) is int for count in attempts) else None,
-                    l2_findings=None, worktree=None, error=None)
+                    l2_findings=None, worktree=None, error=None,
+                    # Why each planned task got its lane (H7); bounded, plan order.
+                    lane_basis=[item["id"] + ":" + item.get("lane", "?") + ":" +
+                                ",".join(str(b) for b in item.get("lane_basis", []))[:600]
+                                for item in planned.values()][:12])
     models = {}
     for contract_path in sorted((directory / "runs").glob("*/contract.lite.json")):
         contract = _read_json(contract_path)
@@ -398,7 +403,7 @@ def run_once(args):
             observed = invoke_orcexe(repo, args.task_spec, args.executor, env,
                                      timeout=args.timeout)
             result["error"] = observed.get("error")
-            for field in ("model", "actual_lane", "attempts"):
+            for field in ("model", "actual_lane", "attempts", "lane_basis"):
                 result[field] = observed.get(field)
             if args.seed:
                 result["l2_findings"] = observed.get("l2_findings")
