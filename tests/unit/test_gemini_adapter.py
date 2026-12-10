@@ -206,7 +206,9 @@ class GeminiRunTests(GitFixture):
     def request(self, name='run', **options):
         req = RunRequest(name, 'T2', 'gemini', 'gemini-test', 'medium', 'review',
             str(self.work), str(self.brief), str(self.directory / name),
-            timeout_s=roomy(4), stall_s=roomy(3))
+            # A fake run expected to finish gets the roomy bound (_timing.ROOMY_S);
+            # 4 s / 3 s stalled under full-suite load. Deadline tests pass their own.
+            timeout_s=roomy(), stall_s=roomy())
         return replace(req, **options)
 
     @staticmethod
