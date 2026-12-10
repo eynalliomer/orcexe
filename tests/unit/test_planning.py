@@ -105,6 +105,12 @@ class PlanChecks(unittest.TestCase):
         brief = planning.build_brief('goal', project(), {'assumptions': []}, [])
         self.assertIn('never require commits, commit messages, branches, pushes or tags', brief)
 
+    def test_plan_brief_defines_lanes_and_keeps_notes_free_of_risky_wording(self):
+        brief = planning.build_brief('goal', project(), {'assumptions': []}, [])
+        self.assertIn('Lanes: fast = one small edit', brief)
+        self.assertIn('Touching a file that stores data is not risky by itself.', brief)
+        self.assertIn('do not describe file deletion, cleanup commands, git operations or network calls', brief)
+
     def test_plan_brief_declares_all_caps_and_optional_notes(self):
         brief = planning.build_brief('goal', project(), {'assumptions': []}, [])
         for expected in ('<=262144 UTF-8 bytes', 'Strings <=4000', 'lists <=100',

@@ -1,5 +1,9 @@
 ## Unreleased
 
+### The planner is told what each lane means.
+
+- The plan brief now defines fast, standard and risky, says that touching a file that stores data is not risky by itself, and asks that notes not describe file deletion, cleanup commands, git operations or network calls unless the task needs them (the CLI treats those words as risky). The CLI classifier is unchanged and can still raise any lane. Measured on f2-cli tasks (12 runs, Codex and Claude): acceptance 10/17 → 12/12, runs with a risky task 6/17 → 3/12, none blocked.
+
 ### Standard-lane work in non-code repositories.
 
 - A repository whose base has tracked files but no source code and no project commands (research notes, answers, documents) is a non-code repository. There, planning no longer demands a test path (`no_test_path`), and the gate's `project_commands`/`project_checks` and every L0 check pass with detail `non_code_repository`. A harmless `/usr/bin/true` runs through the OS sandbox so the isolation evidence stays honest; L1 still judges every done item. Anything unknown keeps the code rules. In the first evaluation round every research task failed on these code-only checks.
