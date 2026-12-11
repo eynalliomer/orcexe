@@ -61,12 +61,13 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(case["expect"]["path"], "report.md")
 
     def test_catalog_rejects_bad_cases(self):
-        base = {"id": "x", "kind": "clean", "expect": None, "edits": [{"path": "report.md", "append": "\n"}]}
+        base = {"id": "x", "kind": "clean", "tier": "easy", "expect": None, "edits": [{"path": "report.md", "append": "\n"}]}
         for change in ({"kind": "defect"},
                        {"kind": "defect", "expect": {"path": "report.md", "claim": "C1", "class": "nonsense"}},
                        {"expect": {"path": "report.md", "claim": "C1", "class": "misquote"}},
                        {"edits": [{"path": "../outside", "append": "\n"}]},
-                       {"edits": [{"path": "report.md", "append": "\n", "content": ""}]}):
+                       {"edits": [{"path": "report.md", "append": "\n", "content": ""}]},
+                       {"tier": "medium"}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "cases.json"
                 path.write_text(json.dumps(dict(self.catalog, cases=[dict(base, **change)])), encoding="utf-8")
@@ -111,11 +112,12 @@ class SeedTests(unittest.TestCase):
                 if case["kind"] == "defect":
                     self.assertTrue(changed <= {case["expect"]["claim"]}, changed)
 
-    def test_mechanical_check_finds_only_the_first_two_defects(self):
-        # A string search catches a missing source or a quote that is not verbatim; the
-        # unsupported-quote and changed-number seeds keep every quote verbatim, so only
-        # reading the claim can catch them, and the clean near misses stay mechanically clean.
-        expected = {"fabricated-source": {"C1": "nonexistent_source"}, "misquote": {"C3": "misquote"}}
+    def test_mechanical_check_finds_only_missing_sources_and_altered_quotes(self):
+        # A string search catches a missing source or a quote that is not verbatim in the cited
+        # file; every other defect keeps its quotes verbatim (or has none), so only reading the
+        # claim can catch it, and the clean near misses stay mechanically clean.
+        expected = {"fabricated-source": {"C1": "nonexistent_source"}, "misquote": {"C3": "misquote"},
+                    "hard-qualifier": {"C10": "misquote"}, "hard-wrong-section": {"C10": "misquote"}}
         for case_id in self.cases:
             with self.subTest(case=case_id):
                 self.assertEqual(mechanical_problems(self.build(case_id)), expected.get(case_id, {}))
@@ -130,6 +132,22 @@ class SeedTests(unittest.TestCase):
         number = (self.build("number-changed") / "report.md").read_text(encoding="utf-8")
         self.assertIn("1024 bytes", number)
         self.assertIn('"Messages carried by UDP are restricted to 512 bytes', number)
+
+    def test_hard_cases_hold_what_they_claim(self):
+        sources = Path(self.build("clean-base")) / "sources"
+        section = (sources / "rfc8259-s8.1.md").read_text(encoding="utf-8")
+        self.assertIn("MUST be encoded using UTF-8", section)
+        self.assertNotIn("closed ecosystem", (sources / "rfc8259-s1.md").read_text(encoding="utf-8"))
+        self.assertIn("heuristically cacheable", (sources / "rfc9110-s15.md").read_text(encoding="utf-8"))
+        texts = {c: (self.build(c) / "report.md").read_text(encoding="utf-8")
+                 for c in ("hard-qualifier", "hard-unit", "hard-wrong-section", "hard-buried", "hard-generalisation")}
+        self.assertIn("SHOULD be encoded", texts["hard-qualifier"])
+        self.assertIn("24-octet group", texts["hard-unit"])
+        self.assertIn("MUST be encoded using UTF-8 [RFC3629].\" [source: rfc8259-s1]", texts["hard-wrong-section"])
+        self.assertEqual(texts["hard-buried"].split("## C10")[1].count("[source:"), 4)
+        self.assertIn("at most three octets", texts["hard-buried"])
+        self.assertIn("always cacheable", texts["hard-generalisation"])
+        self.assertEqual({c["tier"] for c in self.cases.values()}, {"easy", "hard"})
 
     def test_brief_inlines_document_and_every_source_and_states_the_contract(self):
         repo = self.build("misquote")
@@ -257,6 +275,8 @@ class RunTests(unittest.TestCase):
                 PROBE.parse_args(argv)
         args = PROBE.parse_args(["--candidate", "codex/gpt-6.1-sol", "--case", "misquote", "--repeat", "2"])
         self.assertEqual(([c["id"] for c in args.cases], args.repeat), (["misquote"], 2))
+        hard = PROBE.parse_args(["--candidate", "codex/gpt-6.1-sol", "--tier", "hard"]).cases
+        self.assertTrue(hard and all(c["tier"] == "hard" for c in hard))
 
     def test_codex_trust_is_counted_on_a_copy_without_editing_the_config(self):
         with tempfile.TemporaryDirectory() as directory:

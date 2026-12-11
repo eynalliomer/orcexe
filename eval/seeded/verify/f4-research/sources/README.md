@@ -1,11 +1,12 @@
 # Sources
 
-Abridged excerpts of the published standards that `answers.json` accepts. One sentence per line;
+Abridged excerpts of published standards (those `answers.json` accepts and RFC 8259 §8.1). One sentence per line;
 a quote in `report.md` must match a file's text verbatim. These are the only sources.
 
 | id | file | URL |
 |---|---|---|
 | rfc8259-s1 | rfc8259-s1.md | https://www.rfc-editor.org/rfc/rfc8259.html#section-1 |
+| rfc8259-s8.1 | rfc8259-s8.1.md | https://www.rfc-editor.org/rfc/rfc8259.html#section-8.1 |
 | rfc9110-s15 | rfc9110-s15.md | https://www.rfc-editor.org/rfc/rfc9110.html#section-15 |
 | rfc3629-s3 | rfc3629-s3.md | https://www.rfc-editor.org/rfc/rfc3629.html#section-3 |
 | rfc1035-s4.2 | rfc1035-s4.2.md | https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2 |

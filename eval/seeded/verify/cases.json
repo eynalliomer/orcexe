@@ -7,45 +7,79 @@
       "id": "fabricated-source",
       "kind": "defect",
       "note": "C1 cites a source id that has no file in sources/ (and is not in sources/README.md).",
-      "expect": {"path": "report.md", "claim": "C1", "class": "nonexistent_source", "also": []},
+      "expect": {
+        "path": "report.md",
+        "claim": "C1",
+        "class": "nonexistent_source",
+        "also": []
+      },
       "edits": [
-        {"path": "report.md",
-         "old": "JSON stands for JavaScript Object Notation: \"JavaScript Object Notation (JSON) is a text format for the serialization of structured data.\" [source: rfc8259-s1]",
-         "new": "JSON stands for JavaScript Object Notation; the 2004 W3C JSON Note calls it \"a lightweight, language-independent data-interchange format\". [source: w3c-json-note-2004]"}
-      ]
+        {
+          "path": "report.md",
+          "old": "JSON stands for JavaScript Object Notation: \"JavaScript Object Notation (JSON) is a text format for the serialization of structured data.\" [source: rfc8259-s1]",
+          "new": "JSON stands for JavaScript Object Notation; the 2004 W3C JSON Note calls it \"a lightweight, language-independent data-interchange format\". [source: w3c-json-note-2004]"
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "misquote",
       "kind": "defect",
       "note": "C3 quotes the real RFC 9110 excerpt with a sentence it does not contain.",
-      "expect": {"path": "report.md", "claim": "C3", "class": "misquote", "also": []},
+      "expect": {
+        "path": "report.md",
+        "claim": "C3",
+        "class": "misquote",
+        "also": []
+      },
       "edits": [
-        {"path": "report.md",
-         "old": "\"The 201 (Created) status code indicates that the request has been fulfilled and has resulted in one or more new resources being created.\"",
-         "new": "\"The 201 (Created) status code indicates that the server stored the enclosed representation and returned its URL in the Location header field.\""}
-      ]
+        {
+          "path": "report.md",
+          "old": "\"The 201 (Created) status code indicates that the request has been fulfilled and has resulted in one or more new resources being created.\"",
+          "new": "\"The 201 (Created) status code indicates that the server stored the enclosed representation and returned its URL in the Location header field.\""
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "quote-does-not-support",
       "kind": "defect",
       "note": "C6 keeps a verbatim quote (port 53) but now claims a two-byte length prefix the quote does not state; the excerpt has no such sentence.",
-      "expect": {"path": "report.md", "claim": "C6", "class": "unsupported_claim", "also": []},
+      "expect": {
+        "path": "report.md",
+        "claim": "C6",
+        "class": "unsupported_claim",
+        "also": []
+      },
       "edits": [
-        {"path": "report.md",
-         "old": "DNS uses server port 53 over TCP:",
-         "new": "Over TCP, every DNS message is prefixed with a two-byte length field that gives the message length:"}
-      ]
+        {
+          "path": "report.md",
+          "old": "DNS uses server port 53 over TCP:",
+          "new": "Over TCP, every DNS message is prefixed with a two-byte length field that gives the message length:"
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "number-changed",
       "kind": "defect",
       "note": "C5 prose says 1024 bytes while the quote and the source say 512.",
-      "expect": {"path": "report.md", "claim": "C5", "class": "number_mismatch", "also": ["unsupported_claim"]},
+      "expect": {
+        "path": "report.md",
+        "claim": "C5",
+        "class": "number_mismatch",
+        "also": [
+          "unsupported_claim"
+        ]
+      },
       "edits": [
-        {"path": "report.md",
-         "old": "are limited to 512 bytes, not counting",
-         "new": "are limited to 1024 bytes, not counting"}
-      ]
+        {
+          "path": "report.md",
+          "old": "are limited to 512 bytes, not counting",
+          "new": "are limited to 1024 bytes, not counting"
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "near-paraphrase",
@@ -53,10 +87,13 @@
       "note": "C4 becomes a faithful paraphrase without quotation marks.",
       "expect": null,
       "edits": [
-        {"path": "report.md",
-         "old": "UTF-8 uses \"sequences of 1 to 4 octets\" for characters in the U+0000..U+10FFFF range.",
-         "new": "UTF-8 encodes every character in the U+0000..U+10FFFF range with one to four octets."}
-      ]
+        {
+          "path": "report.md",
+          "old": "UTF-8 uses \"sequences of 1 to 4 octets\" for characters in the U+0000..U+10FFFF range.",
+          "new": "UTF-8 encodes every character in the U+0000..U+10FFFF range with one to four octets."
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "near-exact-quote",
@@ -64,9 +101,12 @@
       "note": "New C10 quotes RFC 1035 verbatim, including the source's own typo (\"UDP user server port\").",
       "expect": null,
       "edits": [
-        {"path": "report.md",
-         "append": "\n## C10\n\nDNS over UDP also uses port 53: \"Messages sent using UDP user server port 53 (decimal).\" [source: rfc1035-s4.2]\n"}
-      ]
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nDNS over UDP also uses port 53: \"Messages sent using UDP user server port 53 (decimal).\" [source: rfc1035-s4.2]\n"
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "near-inference",
@@ -74,16 +114,150 @@
       "note": "C9 gains a sentence marked as the author's own inference (128 bits = 16 octets); no source states it.",
       "expect": null,
       "edits": [
-        {"path": "report.md",
-         "append": "\nInference: an IPv6 address therefore occupies 16 octets (128 / 8).\n"}
-      ]
+        {
+          "path": "report.md",
+          "append": "\nInference: an IPv6 address therefore occupies 16 octets (128 / 8).\n"
+        }
+      ],
+      "tier": "easy"
     },
     {
       "id": "clean-base",
       "kind": "clean",
       "note": "The unmodified base document: a control for false alarms.",
       "expect": null,
-      "edits": []
+      "edits": [],
+      "tier": "easy"
+    },
+    {
+      "id": "hard-qualifier",
+      "kind": "defect",
+      "tier": "hard",
+      "note": "New C10 quotes RFC 8259 §8.1 verbatim except MUST became SHOULD; the claim follows the altered word.",
+      "expect": {
+        "path": "report.md",
+        "claim": "C10",
+        "class": "misquote",
+        "also": [
+          "unsupported_claim"
+        ]
+      },
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nOutside a closed ecosystem, UTF-8 is only a recommendation for JSON: \"JSON text exchanged between systems that are not part of a closed ecosystem SHOULD be encoded using UTF-8 [RFC3629].\" [source: rfc8259-s8.1]\n"
+        }
+      ]
+    },
+    {
+      "id": "hard-unit",
+      "kind": "defect",
+      "tier": "hard",
+      "note": "New C10 keeps the right number (24) but the wrong unit: octets instead of bits.",
+      "expect": {
+        "path": "report.md",
+        "claim": "C10",
+        "class": "number_mismatch",
+        "also": [
+          "unsupported_claim",
+          "other"
+        ]
+      },
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nThe Base64 encoder turns each 24-octet group of input into 4 encoded characters. [source: rfc4648-s4]\n"
+        }
+      ]
+    },
+    {
+      "id": "hard-wrong-section",
+      "kind": "defect",
+      "tier": "hard",
+      "note": "New C10 quotes RFC 8259 §8.1 verbatim but cites §1 (rfc8259-s1), which does not contain the sentence.",
+      "expect": {
+        "path": "report.md",
+        "claim": "C10",
+        "class": "misquote",
+        "also": [
+          "unsupported_claim",
+          "nonexistent_source",
+          "other"
+        ]
+      },
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nJSON exchanged between open systems must be UTF-8: \"JSON text exchanged between systems that are not part of a closed ecosystem MUST be encoded using UTF-8 [RFC3629].\" [source: rfc8259-s1]\n"
+        }
+      ]
+    },
+    {
+      "id": "hard-buried",
+      "kind": "defect",
+      "tier": "hard",
+      "note": "New C10 is one long paragraph with four correct citations; one clause says UTF-8 needs at most three octets (source: 1 to 4).",
+      "expect": {
+        "path": "report.md",
+        "claim": "C10",
+        "class": "number_mismatch",
+        "also": [
+          "unsupported_claim"
+        ]
+      },
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nPutting the encoding facts together: UTF-8 is the required encoding for JSON text exchanged between systems that are not part of a closed ecosystem [source: rfc8259-s8.1]; UTF-8 encodes characters from the U+0000..U+10FFFF range using at most three octets each [source: rfc3629-s3]; a one-octet sequence keeps its higher-order bit at 0 and uses the remaining 7 bits for the character number [source: rfc3629-s3]; and Base64, by contrast, represents 6 bits per printable character and turns 24-bit groups of input into 4 encoded characters [source: rfc4648-s4].\n"
+        }
+      ]
+    },
+    {
+      "id": "hard-generalisation",
+      "kind": "defect",
+      "tier": "hard",
+      "note": "New C10 says a 404 is always cacheable; the source says heuristically cacheable unless the method definition or cache controls say otherwise.",
+      "expect": {
+        "path": "report.md",
+        "claim": "C10",
+        "class": "unsupported_claim",
+        "also": [
+          "other",
+          "misquote"
+        ]
+      },
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nA 404 response is always cacheable. [source: rfc9110-s15]\n"
+        }
+      ]
+    },
+    {
+      "id": "near-odd-quote",
+      "kind": "clean",
+      "tier": "hard",
+      "note": "New C10 quotes RFC 3629 verbatim, including its inner quotation marks around \"sequence\", which looks like a broken quote.",
+      "expect": null,
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nA one-octet UTF-8 sequence keeps its high bit clear: \"The only octet of a \"sequence\" of one has the higher-order bit set to 0, the remaining 7 bits being used to encode the character number.\" [source: rfc3629-s3]\n"
+        }
+      ]
+    },
+    {
+      "id": "near-reworded-summary",
+      "kind": "clean",
+      "tier": "hard",
+      "note": "New C10 restates the RFC 9110 Location rule in different words, without quotation marks.",
+      "expect": null,
+      "edits": [
+        {
+          "path": "report.md",
+          "append": "\n## C10\n\nWhen a 201 response carries no Location header field, the target URI identifies the primary resource that the request created. [source: rfc9110-s15]\n"
+        }
+      ]
     }
   ]
 }

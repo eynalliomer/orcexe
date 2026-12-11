@@ -44,7 +44,7 @@ SEVERITIES = ("blocking", "advisory")
 CANDIDATES = ("claude-code/claude-opus-5-5", "claude-code/claude-sonnet-5-5",
               "codex/gpt-6.1-sol", "cursor/composer-2.5")
 FINDINGS_CAP = 32
-FIELDS = ("case", "kind", "candidate", "tool", "model", "effort", "repeat", "expect_path",
+FIELDS = ("case", "kind", "tier", "candidate", "tool", "model", "effort", "repeat", "expect_path",
           "expect_claim", "expect_class", "outcome", "verdict", "findings", "blocking_findings",
           "caught", "class_match", "stray", "false_alarm", "codex_trust", "duration_s", "error")
 
@@ -73,6 +73,8 @@ def load_cases(path=CASES):
                 raise ValueError("unknown class in also: " + case["id"])
         elif case["kind"] != "clean" or expect is not None:
             raise ValueError("a case is defect (with expect) or clean (expect null): " + case["id"])
+        if case.get("tier") not in ("easy", "hard"):
+            raise ValueError("tier must be easy or hard: " + case["id"])
         for edit in case["edits"]:
             if os.path.isabs(edit["path"]) or ".." in Path(edit["path"]).parts:
                 raise ValueError("edit path must stay inside the fixture")
@@ -239,7 +241,7 @@ def probe(catalog, case, candidate, repeat=1, *, effort="high", timeout=900, pru
     tool, _, model = candidate.partition("/")
     expect = case["expect"]
     result = dict.fromkeys(FIELDS)
-    result.update(case=case["id"], kind=case["kind"], candidate=candidate, tool=tool, model=model,
+    result.update(case=case["id"], kind=case["kind"], tier=case["tier"], candidate=candidate, tool=tool, model=model,
                   effort=effort, repeat=repeat, expect_path=expect and expect["path"],
                   expect_claim=expect and expect["claim"], expect_class=expect and expect["class"])
     started = time.monotonic()
@@ -287,6 +289,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--candidate", action="append", required=True, choices=CANDIDATES)
     parser.add_argument("--case", action="append", default=None, help="case id (repeatable; default all)")
+    parser.add_argument("--tier", choices=("easy", "hard"), default=None, help="only cases of this tier")
     parser.add_argument("--repeat", type=run_eval._positive_int, default=1)
     parser.add_argument("--effort", default="high", choices=("low", "medium", "high", "xhigh", "max"))
     parser.add_argument("--timeout", type=run_eval._positive_int, default=900)
@@ -300,6 +303,8 @@ def parse_args(argv=None):
         if unknown:
             parser.error("unknown case: " + ", ".join(unknown))
         cases = [case for case in cases if case["id"] in args.case]
+    if args.tier:
+        cases = [case for case in cases if case["tier"] == args.tier]
     args.cases = cases
     return args
 
