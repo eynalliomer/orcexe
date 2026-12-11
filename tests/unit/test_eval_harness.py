@@ -92,8 +92,11 @@ class EvalHarnessTests(unittest.TestCase):
             for task, lane in (("T1", "standard" if fixture == "f2-cli" else "fast"),
                                ("T6", "risky")):
                 with self.subTest(fixture=fixture, task=task):
-                    self.assertEqual(HARNESS.main(self.argv(
-                        fixture, task, executor, "--repeat", "2", "--budget-pct", "5")), 0)
+                    code = HARNESS.main(self.argv(
+                        fixture, task, executor, "--repeat", "2", "--budget-pct", "5"))
+                    # Name the run's own error: a bare 1 != 0 under suite load
+                    # left nothing to diagnose once the temporary files were gone.
+                    self.assertEqual(code, 0, [r["error"] for r in self.results()[-2:]])
                     for result in self.results()[-2:]:
                         self.assertEqual(result["fixture"], fixture)
                         self.assertEqual(result["task"], task)
