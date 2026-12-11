@@ -202,24 +202,24 @@ class GeminiDoctorTests(unittest.TestCase):
         probe_started = []
 
         def check(**options):
-            # The Gemini check runs last. Under full-suite load the earlier
-            # checks can use up the short shared total, and the probe never
-            # starts. Record the shared deadline run_doctor passes, then give
-            # the probe the same total from its own start.
+            # Only the Gemini probe gets the short total: with it as the shared
+            # doctor total, full-suite load timed out the earlier checks too and
+            # changed the summary. Record the shared deadline run_doctor passes,
+            # then give the probe the short total from its own start.
             shared.append(options["deadline"])
             probe_started.append(time.monotonic())
             options["deadline"] = probe_started[0] + total
             return gemini_check(**options)
 
+        full = doctor._BUDGET_S["total"]
         started = time.monotonic()
-        with mock.patch.dict(doctor._BUDGET_S, total=total), \
-                mock.patch.object(proc, "run", side_effect=run), \
+        with mock.patch.object(proc, "run", side_effect=run), \
                 mock.patch.object(doctor, "_gemini_check", side_effect=check):
             report = self.report()
         finished = time.monotonic()
         self.assertEqual(len(shared), 1)
         self.assertIsNotNone(shared[0])
-        self.assertTrue(started + total <= shared[0] <= probe_started[0] + total)
+        self.assertTrue(started + full <= shared[0] <= probe_started[0] + full)
         self.assertLess(finished - probe_started[0], total + roomy(2))
         self.assertEqual(len(budgets), 1)
         self.assertGreater(budgets[0], 0)

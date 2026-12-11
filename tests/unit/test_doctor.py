@@ -16,6 +16,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from orcexe import cli, doctor, fsio, proc, trust
+from tests.unit._timing import roomy
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE = ROOT / "tests/fixtures/fake-cli"
@@ -89,8 +90,12 @@ class DoctorTests(unittest.TestCase):
                     env = {"ORCEXE_FAKE_SCENARIO": scenario if scenario != "absent" else "success"}
                     if scenario == "absent":
                         env[override] = str(self.root / "absent")
+                    # Fake probes are expected to finish: the roomy bound (_timing.ROOMY_S).
+                    # At budget_scale .1 (1 s auth) full-suite load timed out the
+                    # auth-missing probe and the fix hint became "re-run doctor".
                     with mock.patch.dict(os.environ, env):
-                        data, cached = self.run_doctor(tool=tool, no_cache=True)
+                        data, cached = self.run_doctor(tool=tool, no_cache=True,
+                                                       budget_scale=roomy() / doctor._BUDGET_S["auth"])
                     self.assertFalse(cached)
                     self.assertEqual(data["tools"][0]["auth"], expected)
                     self.assertEqual(data["tools"][0]["present"], scenario != "absent")
