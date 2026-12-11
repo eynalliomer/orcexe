@@ -10,7 +10,7 @@ JSON stands for JavaScript Object Notation: "JavaScript Object Notation (JSON) i
 
 ## C2
 
-A 404 response means the origin server found no current representation of the target resource: "The 404 (Not Found) status code indicates that the origin server did not find a current representation for the target resource or is not willing to disclose that one exists." [source: rfc9110-s15]
+A 404 response means the origin server did not find a current representation of the target resource, or will not disclose that one exists: "The 404 (Not Found) status code indicates that the origin server did not find a current representation for the target resource or is not willing to disclose that one exists." [source: rfc9110-s15]
 
 ## C3
 
@@ -22,7 +22,7 @@ UTF-8 uses "sequences of 1 to 4 octets" for characters in the U+0000..U+10FFFF r
 
 ## C5
 
-Classic DNS messages carried over UDP are limited to 512 bytes, not counting the IP or UDP headers: "Messages carried by UDP are restricted to 512 bytes (not counting the IP or UDP headers)." [source: rfc1035-s4.2]
+Under RFC 1035, DNS messages carried over UDP are limited to 512 bytes, not counting the IP or UDP headers: "Messages carried by UDP are restricted to 512 bytes (not counting the IP or UDP headers)." [source: rfc1035-s4.2]
 
 ## C6
 
@@ -34,7 +34,7 @@ A secure WebSocket connection defaults to port 443: "By default, WebSocket proto
 
 ## C8
 
-Each Base64 character carries six bits: the alphabet is a 65-character subset of US-ASCII, "enabling 6 bits to be represented per printable character." [source: rfc4648-s4]
+Base64 represents six bits per printable character: "A 65-character subset of US-ASCII is used, enabling 6 bits to be represented per printable character." [source: rfc4648-s4]
 
 ## C9
 
