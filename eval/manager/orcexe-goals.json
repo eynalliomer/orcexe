@@ -1,0 +1,15 @@
+{
+ "schema": "orcexe.eval.plan_goals.v1",
+ "commit": "07bac48",
+ "goals": [
+  {"id": "G1",
+   "goal": "Add a --class option to `orcexe slop` that limits the printed JSON findings and the written slop-report.md to one finding class (fake_test, skipped_test, suppression, stub, dead_code, dependency or missing_checks); counts stay complete and an unknown class is rejected.",
+   "done": ["`orcexe slop --class stub --json` prints only stub findings while counts still cover every class.",
+            "An unknown --class value exits with a usage error.",
+            "Unit tests cover the filter and the rejection."],
+   "expected_paths": ["plugins/orcexe/src/orcexe/slop.py", "plugins/orcexe/src/orcexe/cli.py", "tests/unit/test_slop.py"],
+   "related_prefixes": ["plugins/orcexe/src/orcexe/slop.py", "plugins/orcexe/src/orcexe/cli.py", "tests/unit/test_slop", "tests/unit/test_cli",
+                        "README.md", "CHANGELOG.md", "plugins/orcexe/skills/", "docs/"],
+   "ideal_tasks": [1, 2]}
+ ]
+}

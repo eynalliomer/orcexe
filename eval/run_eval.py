@@ -68,6 +68,23 @@ def goal_text(task):
     return task["goal"] + (" Done when: " + " ".join(done) if done else "")
 
 
+def stand_in_choices(form):
+    """answer arguments for a stand-in user: the recommended option, else orcexe's
+    own default (the first option), else a no-preference free-text answer."""
+    choices = []
+    for question in form["questions"]:
+        recommended = [index for index, option in enumerate(question["options"])
+                       if option.get("recommended") is True]
+        if len(recommended) > 1:
+            raise ValueError("orcexe question has several recommended options")
+        if recommended or question["options"]:
+            index = recommended[0] if recommended else 0
+            choices.extend(("--choice", question["id"] + "=" + str(index)))
+        else:
+            choices.extend(("--text", question["id"] + "=" + NO_PREFERENCE))
+    return choices
+
+
 def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     """Drive CLI-owned state with the executor forced through ORCEXE_EXECUTOR.
 
@@ -96,21 +113,8 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
         form = _read_json(directory / "form.json")
         if form["form_id"] in answered:
             raise ValueError("orcexe repeated an answered form")
-        choices = []
-        for question in form["questions"]:
-            # Stand-in user: the recommended option, else orcexe's own default
-            # (the first option), else a no-preference free-text answer.
-            recommended = [index for index, option in enumerate(question["options"])
-                           if option.get("recommended") is True]
-            if len(recommended) > 1:
-                raise ValueError("orcexe question has several recommended options")
-            if recommended or question["options"]:
-                index = recommended[0] if recommended else 0
-                choices.extend(("--choice", question["id"] + "=" + str(index)))
-            else:
-                choices.extend(("--text", question["id"] + "=" + NO_PREFERENCE))
         _orcexe_call("answer", "--form", form["form_id"],
-                *choices, "--json").check_returncode()
+                *stand_in_choices(form), "--json").check_returncode()
         answered.add(form["form_id"])
 
     plan = _read_json(directory / "plan.json")

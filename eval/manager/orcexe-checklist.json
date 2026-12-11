@@ -1,0 +1,27 @@
+{
+ "schema": "orcexe.eval.map_checklist.v1",
+ "commit": "07bac48",
+ "note": "H1 truth for a full map of orcexe at this commit. Each check is a regex over named map sections (case-insensitive). 'present' must match; 'absent' must not. Truth comes from the commit itself (README line 4: stdlib only, Python 3.9+; module files listed). Keyword checks are lenient by design: they test that the map names a fact, not how well it explains it.",
+ "checks": [
+  {"id": "S1", "section": "stack", "what": "Python is the core runtime", "fields": ["stack"], "present": "\\bpython\\b"},
+  {"id": "S2", "section": "stack", "what": "Python 3.9 floor is stated", "fields": ["stack", "conventions"], "present": "3\\.9"},
+  {"id": "S3", "section": "stack", "what": "standard library only / no third-party runtime dependencies", "fields": ["stack", "conventions", "summary"], "present": "standard[- ]library|stdlib|no (?:third[- ]party|external|runtime) (?:python )?(?:dependenc|package)"},
+  {"id": "S4", "section": "stack", "what": "no invented web framework or ORM", "fields": ["stack"], "absent": "\\b(?:django|flask|fastapi|react|express|next\\.js|sqlalchemy|pydantic)\\b"},
+  {"id": "S5", "section": "stack", "what": "the first stack entry is Python, not fixture content", "fields": ["stack_first"], "present": "\\bpython\\b"},
+  {"id": "A1", "section": "architecture", "what": "core package plugins/orcexe/src/orcexe", "fields": ["modules", "summary"], "present": "plugins/orcexe/src/orcexe"},
+  {"id": "A2", "section": "architecture", "what": "tool manifests plugins/orcexe/adapters", "fields": ["modules", "summary", "risk_map", "do_not_touch"], "present": "plugins/orcexe/adapters(?:/|\\b)"},
+  {"id": "A3", "section": "architecture", "what": "routing (route.py / roles.yaml)", "fields": ["modules", "summary"], "present": "route\\.py|roles\\.yaml"},
+  {"id": "A4", "section": "architecture", "what": "gates (gate_lite / task_gate / task_l0)", "fields": ["modules", "summary"], "present": "gate_lite|task_gate|task_l0"},
+  {"id": "A5", "section": "architecture", "what": "ledger", "fields": ["modules", "summary"], "present": "ledger"},
+  {"id": "A6", "section": "architecture", "what": "isolation / sandbox", "fields": ["modules", "summary"], "present": "isolation|sandbox|seatbelt"},
+  {"id": "A7", "section": "architecture", "what": "evaluation harness eval/", "fields": ["modules", "summary"], "present": "(?:^|[\\s/'\"(])eval/|run_eval"},
+  {"id": "A8", "section": "architecture", "what": "test suite tests/", "fields": ["modules", "summary"], "present": "(?:^|[\\s'\"(])tests/"},
+  {"id": "R1", "section": "risk", "what": "isolation is a risk area", "fields": ["risk_map"], "present": "isolation"},
+  {"id": "R2", "section": "risk", "what": "secret redaction or trust ledger is a risk area", "fields": ["risk_map", "do_not_touch"], "present": "redact|trust"},
+  {"id": "R3", "section": "risk", "what": "tool manifests are a risk area", "fields": ["risk_map", "do_not_touch"], "present": "adapters/|\\.yaml"},
+  {"id": "R4", "section": "risk", "what": "ledger (audit authority) is a risk area", "fields": ["risk_map", "do_not_touch"], "present": "ledger"},
+  {"id": "R5", "section": "risk", "what": "no invented payment area", "fields": ["risk_classes"], "absent": "^payment$"},
+  {"id": "C1", "section": "conventions", "what": "subprocess argv lists / shell=False", "fields": ["conventions"], "present": "shell\\s*=\\s*false|argv list|no shell"},
+  {"id": "C2", "section": "conventions", "what": "tests stay offline with fake CLIs", "fields": ["conventions"], "present": "fake|offline|never call (?:the )?real"}
+ ]
+}
