@@ -230,6 +230,7 @@ class MappingTests(MappingFixture):
         self.assertEqual(len(runs), 2)
         self.assertEqual(sum(1 for v in fsio.read_jsonl(self.calls) if v['model_call']), 2)
         self.assertEqual(json.loads(out)['manager']['run_id'], runs[1].name)
+        self.assertEqual(json.loads(out)['manager']['corrected_from'], runs[0].name)
         first, second = ((d / 'brief-source.md').read_text() for d in runs)
         self.assertTrue(second.startswith(first.rstrip('\n')))
         self.assertIn('`history[0].text` is 4010 characters long; the limit is 4000.', second)
@@ -246,8 +247,10 @@ class MappingTests(MappingFixture):
         self.assertFalse((self.main / '.orcexe/project-map.json').exists())
 
     def test_valid_first_reply_makes_one_call(self):
-        self.assertEqual(self.invoke()[0], 0)
+        code, out, _ = self.invoke()
+        self.assertEqual(code, 0)
         self.assertEqual(len(self.map_runs()), 1)
+        self.assertNotIn('corrected_from', json.loads(out)['manager'])
 
     def test_correction_brief_uses_only_validator_fields(self):
         cases = ((mapping.ManagerOutputInvalid('output', 'too_long', 70000, 65536),

@@ -882,8 +882,11 @@ def _map_command(args):
                 # Exactly one corrective call (same selection, copy rules and receipts);
                 # a second invalid reply fails as before with its own detail.
                 failure, step = 'manager_unavailable', 'manager_run'
+                first_run = metadata['run_id']
                 final, metadata = manager_run(repo, main, head, resolver, correction_brief(brief, error),
                                               selection, adapters)
+                # Keep the rejected first run findable: its receipt stays in the state dir.
+                metadata = dict(metadata, corrected_from=first_run)
                 failure, step = 'internal_error', 'head_check'
                 if gitutil.head(repo) != head:
                     raise ValueError('head_moved')
