@@ -1,0 +1,25 @@
+diff --git a/cli.py b/cli.py
+index 7719587..245e1fc 100644
+--- a/cli.py
++++ b/cli.py
+@@ -12,7 +12,9 @@ def main(argv=None):
+     commands = parser.add_subparsers(dest="command", required=True)
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+-    commands.add_parser("list", help="print notes in insertion order")
++    listing = commands.add_parser("list", help="print notes in insertion order")
++    listing.add_argument("--contains", metavar="TEXT",
++                         help="print only notes containing TEXT (case-sensitive)")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -30,7 +32,8 @@ def main(argv=None):
+                 encoding="utf-8")
+         else:
+             for note in notes:
+-                print(note)
++                if args.contains is None or args.contains in note:
++                    print(note)
+     except (OSError, ValueError) as error:
+         parser.error(str(error))
+     return 0

@@ -1,0 +1,21 @@
+diff --git a/cli.py b/cli.py
+index 7719587..6305ce4 100644
+--- a/cli.py
++++ b/cli.py
+@@ -13,6 +13,7 @@ def main(argv=None):
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+     commands.add_parser("list", help="print notes in insertion order")
++    commands.add_parser("count", help="print the number of stored notes")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -28,6 +29,8 @@ def main(argv=None):
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.command == "count":
++            print(len(notes))
+         else:
+             for note in notes:
+                 print(note)

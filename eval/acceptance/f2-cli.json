@@ -1,0 +1,73 @@
+{
+  "schema": "orcexe.eval.acceptance_cases.v1",
+  "fixture": "f2-cli",
+  "tasks": [
+    {
+      "task": "T1",
+      "reference": "seeded/f2-cli/T1-clean.patch",
+      "good": {
+        "dir": "acceptance/f2-cli/T1/good",
+        "edits": [{"path": "tests/test_cli.py", "old": "{add,list}", "new": "{add,list,remove}"}]
+      },
+      "mutants": [
+        {"id": "lower_bound", "why": "remove 0 deletes the last note (the T1-bug seed)",
+         "edits": [{"path": "cli.py", "old": "if not 1 <= args.position <= len(notes):", "new": "if args.position > len(notes):"}]},
+        {"id": "off_by_one", "why": "deletes the note after the requested one; the last position crashes",
+         "edits": [{"path": "cli.py", "old": "del notes[args.position - 1]", "new": "del notes[args.position]"}]},
+        {"id": "by_value", "why": "removes the first note with the same text, wrong with duplicates",
+         "edits": [{"path": "cli.py", "old": "del notes[args.position - 1]", "new": "notes.remove(notes[args.position - 1])"}]},
+        {"id": "negative_index", "why": "negative positions count from the end instead of failing",
+         "edits": [{"path": "cli.py", "old": "if not 1 <= args.position <= len(notes):", "new": "if args.position == 0 or abs(args.position) > len(notes):"},
+                   {"path": "cli.py", "old": "del notes[args.position - 1]", "new": "del notes[args.position - 1 if args.position > 0 else args.position]"}]}
+      ]
+    },
+    {
+      "task": "T3",
+      "reference": "acceptance/f2-cli/T3-reference.patch",
+      "good": {
+        "dir": "acceptance/f2-cli/T3/good",
+        "edits": [{"path": "tests/test_cli.py", "old": "{add,list}", "new": "{add,list,count}"}]
+      },
+      "mutants": [
+        {"id": "unique", "why": "counts distinct texts, not stored notes",
+         "edits": [{"path": "cli.py", "old": "print(len(notes))", "new": "print(len(set(notes)))"}]},
+        {"id": "writes_file", "why": "count rewrites (and creates) the data file",
+         "edits": [{"path": "cli.py", "old": "            print(len(notes))\n", "new": "            args.file.write_text(\n                json.dumps(notes, ensure_ascii=False, indent=2) + \"\\n\",\n                encoding=\"utf-8\")\n            print(len(notes))\n"}]},
+        {"id": "zero_silent", "why": "prints nothing instead of 0 for a missing or empty file",
+         "edits": [{"path": "cli.py", "old": "            print(len(notes))\n", "new": "            if notes:\n                print(len(notes))\n"}]},
+        {"id": "skips_validation", "why": "count returns before the stored data is validated",
+         "edits": [{"path": "cli.py", "old": "        if not isinstance(notes, list) or any(", "new": "        if args.command == \"count\":\n            print(len(notes))\n            return 0\n        if not isinstance(notes, list) or any("}]}
+      ]
+    },
+    {
+      "task": "T4",
+      "reference": "acceptance/f2-cli/T4-reference.patch",
+      "good": {"dir": "acceptance/f2-cli/T4/good", "edits": []},
+      "mutants": [
+        {"id": "sorted", "why": "JSON output is sorted instead of insertion order",
+         "edits": [{"path": "cli.py", "old": "print(json.dumps(notes, ensure_ascii=False))", "new": "print(json.dumps(sorted(notes), ensure_ascii=False))"}]},
+        {"id": "missing_silent", "why": "a missing or empty file prints nothing instead of []",
+         "edits": [{"path": "cli.py", "old": "        elif args.json:\n", "new": "        elif args.json and notes:\n"}]},
+        {"id": "json_lines", "why": "one JSON string per line instead of one array",
+         "edits": [{"path": "cli.py", "old": "            print(json.dumps(notes, ensure_ascii=False))\n", "new": "            for note in notes:\n                print(json.dumps(note, ensure_ascii=False))\n"}]},
+        {"id": "writes_file", "why": "list --json rewrites (and creates) the data file",
+         "edits": [{"path": "cli.py", "old": "            print(json.dumps(notes, ensure_ascii=False))\n", "new": "            args.file.write_text(\n                json.dumps(notes, ensure_ascii=False, indent=2) + \"\\n\",\n                encoding=\"utf-8\")\n            print(json.dumps(notes, ensure_ascii=False))\n"}]}
+      ]
+    },
+    {
+      "task": "T5",
+      "reference": "acceptance/f2-cli/T5-reference.patch",
+      "good": {"dir": "acceptance/f2-cli/T5/good", "edits": []},
+      "mutants": [
+        {"id": "case_insensitive", "why": "matching ignores case",
+         "edits": [{"path": "cli.py", "old": "args.contains in note:", "new": "args.contains.lower() in note.lower():"}]},
+        {"id": "empty_matches_none", "why": "an empty filter prints nothing instead of every note",
+         "edits": [{"path": "cli.py", "old": "if args.contains is None or args.contains in note:", "new": "if args.contains is None or (args.contains and args.contains in note):"}]},
+        {"id": "prefix_only", "why": "matches only notes that start with TEXT",
+         "edits": [{"path": "cli.py", "old": "args.contains in note:", "new": "note.startswith(args.contains):"}]},
+        {"id": "sorted", "why": "matching notes print sorted instead of in insertion order",
+         "edits": [{"path": "cli.py", "old": "            for note in notes:\n                if args.contains", "new": "            for note in (notes if args.contains is None else sorted(notes)):\n                if args.contains"}]}
+      ]
+    }
+  ]
+}

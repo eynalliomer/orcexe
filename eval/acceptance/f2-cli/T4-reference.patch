@@ -1,0 +1,24 @@
+diff --git a/cli.py b/cli.py
+index 7719587..84bdf93 100644
+--- a/cli.py
++++ b/cli.py
+@@ -12,7 +12,9 @@ def main(argv=None):
+     commands = parser.add_subparsers(dest="command", required=True)
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+-    commands.add_parser("list", help="print notes in insertion order")
++    listing = commands.add_parser("list", help="print notes in insertion order")
++    listing.add_argument("--json", action="store_true",
++                         help="print the notes as a JSON array")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -28,6 +30,8 @@ def main(argv=None):
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.json:
++            print(json.dumps(notes, ensure_ascii=False))
+         else:
+             for note in notes:
+                 print(note)
