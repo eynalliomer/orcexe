@@ -226,6 +226,12 @@ class Evidence:
         _, raw = self.git('rev-list', head)
         self.commits = raw.decode('ascii').splitlines()
         self.cache = {}
+        self.directories = {parent for path in self.files
+                            for parent in ('/'.join(path.split('/')[:i]) for i in range(1, path.count('/') + 1))}
+
+    def exists(self, path):
+        """A readable HEAD file, or a directory holding one."""
+        return path in self.files or path in self.directories
 
     def git(self, *args, **kwargs):
         return intake._git(self.repo, *args, deadline=self.deadline, **kwargs)
@@ -334,7 +340,8 @@ def build_brief(u1, quality, u2, u3, evidence, clean):
             'Reply with exactly one JSON object and nothing else: no text before or after it '
             '(optionally inside one json code fence). Closed shape (no extra keys):\n' +
             json.dumps(CONTRACT) + '\nOutput <=262144 UTF-8 bytes. All strings nonempty, <=4000 characters; lists <=100 items; '
-            'path <=1024 characters; path_glob <=200 characters. '
+            'path <=1024 characters and names one existing file or directory (no glob, no list); '
+            'path_glob <=200 characters. '
             'evidence must be lists of string ids <=1024 characters; summary <=150 words. '
             'Rendered history and direction each <=300 words and <=4096 UTF-8 bytes; excess claims are dropped. '
             'Flat brace globs expand to <=256 alternatives and <=4096 total characters; matching work <=100000. '
@@ -352,6 +359,10 @@ def build_map(manager, evidence, u1, quality, metadata, clean):
     def keep(item, section):
         if item.get('source') == 'human':
             return dict(item)
+        if 'path' in item:
+            # Managers often write a directory as 'tests/' (H1, 2026-12-11); one
+            # trailing slash names the same directory. It must exist at HEAD.
+            item = dict(item, path=directory_path(item['path']))
         if any(not valid_item_path(item[key], glob=key == 'path_glob')
                for key in ('path', 'path_glob') if key in item):
             dropped.append(dict(section=section, reason='invalid_path'))
@@ -359,6 +370,9 @@ def build_map(manager, evidence, u1, quality, metadata, clean):
         ids = item['evidence']
         if not ids or not all(evidence.resolve(v) for v in ids):
             dropped.append(dict(section=section, reason='unresolved_evidence' if ids else 'no_evidence'))
+            return None
+        if 'path' in item and not evidence.exists(item['path']):
+            dropped.append(dict(section=section, reason='missing_path'))
             return None
         return {key: (value if key in ('evidence', 'path', 'path_glob', 'class') else intake.prose(clean(value)) if isinstance(value, str) else value)
                 for key, value in item.items()}
@@ -423,6 +437,13 @@ GLOB_WORK_CAP = globs.WORK_CAP
 expand_glob = globs.expand
 covers_hotspot = globs.covers_hotspot
 hotspot_coverage = globs.hotspot_coverage
+
+
+def directory_path(value):
+    """Drop one trailing slash ('tests/' -> 'tests'); anything else is left to validation."""
+    if isinstance(value, str) and len(value) > 1 and value.endswith('/') and not value.endswith('//'):
+        return value[:-1]
+    return value
 
 
 def valid_item_path(value, glob=False):

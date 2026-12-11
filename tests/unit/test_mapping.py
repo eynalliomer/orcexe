@@ -605,6 +605,25 @@ class MappingTests(MappingFixture):
             self.assertTrue(any(r['path_glob'] == 'src/app.py' and r['reason'] == 'U2 hotspot'
                                 for r in result['risk_map']), pattern)
 
+    def test_module_paths_name_existing_files_or_directories(self):
+        # H1 2026-12-11: Sonnet wrote directories as 'tests/' and every one was dropped.
+        u1, quality, _, evidence = self.observations()
+        cases = (('src/', 'src', None), ('src', 'src', None), ('src/app.py', 'src/app.py', None),
+                 ('src//', None, 'invalid_path'), ('src/ and lib/', None, 'missing_path'),
+                 ('lib/', None, 'missing_path'), ('src/missing.py', None, 'missing_path'),
+                 ('sr', None, 'missing_path'))
+        for path, kept, reason in cases:
+            with self.subTest(path=path):
+                value = manager()
+                value['architecture']['modules'][0]['path'] = path
+                result = mapping.build_map(mapping.parse_manager(json.dumps(value)), evidence, u1, quality,
+                                           {}, lambda s: s)[0]
+                self.assertEqual([m['path'] for m in result['architecture']['modules']], [kept] if kept else [])
+                self.assertEqual([d['reason'] for d in result['dropped']['items']], [reason] if reason else [])
+        docs = self.observations()[2]
+        brief = mapping.build_brief(u1, quality, docs['u2'], docs['u3'], evidence, lambda v: v)
+        self.assertIn('names one existing file or directory (no glob, no list)', brief)
+
     def test_invalid_item_paths_are_dropped_and_counted(self):
         u1, quality, _, evidence = self.observations()
         for path in ('../src', '/src', 'C:/src', 'src/../app.py', 'src\napp.py', 'src\x7fapp.py',
