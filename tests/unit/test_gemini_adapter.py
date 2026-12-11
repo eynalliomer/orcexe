@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -70,7 +71,7 @@ class GeminiAdapterTests(unittest.TestCase):
             'from pathlib import Path\n'
             'with open(' + repr(str(self.calls)) + ', "a") as calls:\n'
             '    calls.write(json.dumps(dict(binary=' + repr(name) + ', argv=sys.argv[1:],\n'
-            '        home=os.environ.get("HOME"), names=sorted(os.environ),\n'
+            '        home=os.environ.get("HOME"), names=sorted(os.environ), cwd=os.getcwd(),\n'
             '        stdin=sys.stdin.read())) + "\\n")\n'
             'time.sleep(' + repr(delay) + ')\n'
             'sys.stdout.write(' + repr(payload) + ')\n'
@@ -261,7 +262,7 @@ class GeminiRunTests(GitFixture):
                                                  cached_read=0, cache_write=None))
             self.assertEqual(result['model_actual'], 'gemini-4-carbon-low')
             argv = self.log()[-1]['argv']
-            self.assertEqual(argv[argv.index('--print-timeout') + 1], '{}s'.format(req.timeout_s))
+            self.assertEqual(argv[argv.index('--print-timeout') + 1], '{}s'.format(math.ceil(req.timeout_s)))
             self.assertNotIn('--dangerously-skip-permissions', argv)
             # The brief sits alone in input/; only that directory joins the workspace.
             added = Path(argv[argv.index('--add-dir') + 1])
@@ -276,6 +277,16 @@ class GeminiRunTests(GitFixture):
                 self.assertNotIn('--sandbox', argv)
             self.assertEqual(self.log()[-1]['stdin'], '')
 
+    def test_print_timeout_is_whole_seconds_and_probes_leave_the_caller_cwd(self):
+        self.fake('agy', payload=self.agy_payload())
+        # A fractional bound is rounded up to whole seconds (not '1e-05s' or '30.0s').
+        self.adapter().run(self.request('fraction', timeout_s=roomy() + 0.4))
+        argv = self.log()[-1]['argv']
+        self.assertEqual(argv[argv.index('--print-timeout') + 1], '{}s'.format(math.ceil(roomy() + 0.4)))
+        self.fake('agy', payload='gemini-4-carbon-low\tGemini 4 Carbon (Low)\n')
+        self.adapter().auth_status()
+        self.assertNotEqual(Path(self.log()[-1]['cwd']).resolve(), Path.cwd().resolve())
+
     def test_agy_failed_missing_result_and_permission_denial(self):
         for name, payload, stderr in (
                 ('failed', self.agy_payload(status='ERROR'), ''),
@@ -285,12 +296,17 @@ class GeminiRunTests(GitFixture):
                     *([dict(event='step_update', step_update={})] * 40)) + self.agy_payload(), ''),
                 ('permission', self.agy_payload(response=''),
                  'jetski: no output produced — a tool required the "read_file" permission '
-                 'that headless mode cannot prompt for, so it was auto-denied password=SecretCanary93')):
+                 'that headless mode cannot prompt for, so it was auto-denied password=SecretCanary93'),
+                # Review 2026-12-11: a denial with prose left must not pass as completed.
+                ('permission-prose', self.agy_payload(response='Looks fine to me.'),
+                 'jetski: no output produced — a tool required the "read_file" permission '
+                 'that headless mode cannot prompt for, so it was auto-denied')):
             self.fake('agy', payload=payload, stderr=stderr)
             result = self.adapter().run(self.request(name))
             self.assertEqual(result['status'], 'failed')
-            if name == 'permission':
+            if name.startswith('permission'):
                 self.assertIn('permission_denied', result['warnings'])
+            if name == 'permission':
                 tail = Path(result['stderr_tail_path']).read_text()
                 self.assertIn('auto-denied', tail)
                 self.assertNotIn('SecretCanary93', tail)

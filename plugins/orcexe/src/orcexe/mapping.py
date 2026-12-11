@@ -10,6 +10,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import unicodedata
 import time
 from types import FunctionType
 import unicodedata
@@ -256,12 +257,17 @@ class Evidence:
         _, raw = self.git('rev-list', head)
         self.commits = raw.decode('ascii').splitlines()
         self.cache = {}
-        self.directories = {parent for path in self.files
-                            for parent in ('/'.join(path.split('/')[:i]) for i in range(1, path.count('/') + 1))}
+        # Submodules (gitlinks) are directories a manager may name; names compare
+        # in NFC because macOS commits may store NFD while models write NFC.
+        gitlinks = {p for p, (mode, _, _) in entries.items() if mode == '160000' and allowed_path(p)}
+        present = self.files | gitlinks
+        self.existing = {unicodedata.normalize('NFC', p) for p in present} | {
+            unicodedata.normalize('NFC', '/'.join(p.split('/')[:i]))
+            for p in present for i in range(1, p.count('/') + 1)}
 
     def exists(self, path):
-        """A readable HEAD file, or a directory holding one."""
-        return path in self.files or path in self.directories
+        """A readable HEAD file, a submodule, or a directory holding either."""
+        return unicodedata.normalize('NFC', path) in self.existing
 
     def git(self, *args, **kwargs):
         return intake._git(self.repo, *args, deadline=self.deadline, **kwargs)

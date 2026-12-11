@@ -669,6 +669,21 @@ class MappingTests(MappingFixture):
         brief = mapping.build_brief(u1, quality, docs['u2'], docs['u3'], evidence, lambda v: v)
         self.assertIn('names one existing file or directory (no glob, no list)', brief)
 
+    def test_module_existence_compares_nfc_and_counts_submodules(self):
+        # Review 2026-12-11: NFD names (macOS commits) and gitlinks were missing_path.
+        import unicodedata
+        nfd = unicodedata.normalize('NFD', 'src/caf\u00e9.py')
+        (self.main / nfd).write_text('x = 1\n')
+        self.git_run(self.main, 'add', nfd)
+        self.git_run(self.main, 'update-index', '--add', '--cacheinfo', '160000,' + self.head + ',libs/sub')
+        self.git_run(self.main, 'commit', '-qm', 'nfd name and submodule')
+        self.head = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        u1, quality, _, evidence = self.observations()
+        for path in (unicodedata.normalize('NFC', 'src/caf\u00e9.py'), 'libs/sub', 'libs'):
+            with self.subTest(path=path):
+                self.assertTrue(evidence.exists(path))
+        self.assertFalse(evidence.exists('libs/sub/inner.py'))
+
     def test_invalid_item_paths_are_dropped_and_counted(self):
         u1, quality, _, evidence = self.observations()
         for path in ('../src', '/src', 'C:/src', 'src/../app.py', 'src\napp.py', 'src\x7fapp.py',

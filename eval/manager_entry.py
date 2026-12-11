@@ -38,6 +38,9 @@ def fixture_trees():
     return trees
 
 
+_WATCHED = ("--repo", "--tool", "--model")
+
+
 def _target(arguments):
     if "--repo" in arguments[:-1]:
         return Path(arguments[arguments.index("--repo") + 1])
@@ -48,6 +51,14 @@ def main(argv):
     if len(argv) < 2 or argv[1] not in ("map", "plan"):
         print("usage: manager_entry.py <tool>/<model> map|plan [options]", file=sys.stderr)
         return 2
+    for argument in argv[2:]:
+        name = argument.partition("=")[0]
+        # argparse also accepts --repo=PATH and unique prefixes (--rep PATH); only the
+        # exact, separate spelling is checked below, so refuse every other form.
+        if (name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in _WATCHED)
+                and ("=" in argument or name not in _WATCHED)):
+            print("not_seen: ambiguous_option " + name, file=sys.stderr)
+            return 2
     if "--tool" in argv[2:] or "--model" in argv[2:]:
         # The forced manager is the whole choice; a flag would bypass its checks.
         print("not_seen: manager_forced_in_evaluation", file=sys.stderr)

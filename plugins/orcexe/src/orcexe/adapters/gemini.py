@@ -3,10 +3,12 @@
 from collections import deque
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 
 from orcexe import envfilter, gitutil, proc, redact
@@ -74,11 +76,14 @@ class GeminiAdapter(Adapter):
             stdout.extend(data)
 
         try:
-            observed = proc.run([binary, command],
-                cwd=os.getcwd(), env=self._environment(), on_line=receive,
-                max_line_bytes=_LIMIT, stderr_tail_bytes=0,
-                timeout_s=self._probe_timeout_s, stall_s=self._probe_timeout_s,
-                kill_grace_s=self._kill_grace_s)
+            # A probe never runs in the caller's directory: agy could load an untrusted
+            # repository's workspace configuration from it.
+            with tempfile.TemporaryDirectory(prefix='orcexe-agy-probe-') as neutral:
+                observed = proc.run([binary, command],
+                    cwd=neutral, env=self._environment(), on_line=receive,
+                    max_line_bytes=_LIMIT, stderr_tail_bytes=0,
+                    timeout_s=self._probe_timeout_s, stall_s=self._probe_timeout_s,
+                    kill_grace_s=self._kill_grace_s)
             if (observed.status != 'exited' or observed.returncode != 0 or oversized or
                     observed.pipes_held or observed.truncated_lines or observed.stdout_bytes > _LIMIT):
                 return None
@@ -198,7 +203,7 @@ class GeminiAdapter(Adapter):
             argv = [binary, '-p', prompt, '--output-format', 'stream-json', '--model', req.model]
             if agy:
                 argv.extend(['--add-dir', str(brief_path.parent)])
-                argv.extend(['--print-timeout', '{}s'.format(req.timeout_s)])
+                argv.extend(['--print-timeout', '{}s'.format(max(1, int(math.ceil(req.timeout_s))))])
                 if req.profile == 'write':
                     # agy 1.5.29: --sandbox network and outside-write limits are not measured.
                     argv.append('--sandbox')
@@ -261,7 +266,9 @@ class GeminiAdapter(Adapter):
                 if agy and not result_seen:
                     status = 'failed'
                     warnings.append('result_missing')
-                if agy and not text.strip() and ('auto-denied' in observed.stderr_tail or
+                # A denied tool means the brief was not carried out as asked, even when
+                # the model still wrote prose (a review could otherwise pass falsely).
+                if agy and ('auto-denied' in observed.stderr_tail or
                         'headless mode cannot prompt' in observed.stderr_tail):
                     status = 'failed'
                     warnings.append('permission_denied')

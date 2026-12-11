@@ -33,6 +33,11 @@ class ManagerEntryTests(unittest.TestCase):
         for argv in ([], ["codex/gpt-6.1-sol"], ["codex/gpt-6.1-sol", "task"],
                      ["codex/gpt-6.1-sol", "map", "--tool", "claude-code"],
                      ["codex/gpt-6.1-sol", "plan", "--model", "x"],
+                     # Review 2026-12-11: '=' and abbreviated spellings bypassed the checks.
+                     ["codex/gpt-6.1-sol", "map", "--repo=/elsewhere"],
+                     ["codex/gpt-6.1-sol", "map", "--rep", "/elsewhere"],
+                     ["codex/gpt-6.1-sol", "map", "--tool=claude-code"],
+                     ["codex/gpt-6.1-sol", "plan", "--mod", "x"],
                      ["cursor/composer-2.5", "map"], ["codex/-m", "plan"]):
             with self.subTest(argv=argv), mock.patch.object(ENTRY.cli, "main") as run, \
                     redirect_stderr(io.StringIO()) as error:
