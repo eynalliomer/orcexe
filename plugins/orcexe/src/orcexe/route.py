@@ -80,26 +80,45 @@ def forced_executor(environ=os.environ):
 # disposable copy. Codex's -s read-only sandbox refuses writes and network but reads
 # the whole disk (observed 2026-12-11), so a prompt-injected repository could copy a
 # local secret into the published map. Codex manages only in evaluation on our own
-# fixtures (ORCEXE_MANAGER, decision 037) until a read boundary is measured.
+# fixtures (decision 037) until a read boundary is measured.
 MANAGER_TOOLS = ("claude-code",)
 EVALUATION_MANAGER_TOOLS = ("claude-code", "codex")
+_evaluation_manager = None
 
 
-def forced_manager(environ=os.environ):
-    # Evaluation only (decision 037, H1/H2): ORCEXE_MANAGER=<tool>/<model> forces
-    # one manager candidate; every routing filter (auth, quota, live model list) stays.
-    if "ORCEXE_MANAGER" not in environ:
-        return None
-    tool, slash, model = environ["ORCEXE_MANAGER"].partition("/")
-    _choice(tool, "ORCEXE_MANAGER", EVALUATION_MANAGER_TOOLS)
+def set_evaluation_manager(value):
+    """Evaluation only (decision 037, H1/H2): force one manager for this process.
+
+    eval/manager_entry.py calls this before cli.main. There is deliberately no
+    environment variable or flag: the repository being mapped can set both (its
+    .claude/settings.json env, .envrc), which would hand a whole-disk reader to a
+    prompt-injected repository (security review 2026-12-11). None clears it.
+    Every routing filter (auth, quota, live model list) still applies.
+    """
+    global _evaluation_manager
+    if value is None:
+        _evaluation_manager = None
+        return
+    if not isinstance(value, str):
+        _fail("evaluation manager", "expected <tool>/<model>")
+    tool, slash, model = value.partition("/")
+    _choice(tool, "evaluation manager", EVALUATION_MANAGER_TOOLS)
     if not slash or not model or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\[\]=,-]*", model):
-        _fail("ORCEXE_MANAGER", "expected <tool>/<model>")
-    return tool, model
+        _fail("evaluation manager", "expected <tool>/<model>")
+    _evaluation_manager = (tool, model)
 
 
-def manager_tools(environ=os.environ):
-    """Tools allowed to run a manager now: the product set, or the evaluation set."""
-    return EVALUATION_MANAGER_TOOLS if forced_manager(environ) else MANAGER_TOOLS
+def forced_manager():
+    """The in-process evaluation manager as (tool, model), or None."""
+    return _evaluation_manager
+
+
+def manager_tools():
+    """Tools allowed to run a manager now: the product set plus the evaluation tool."""
+    forced = _evaluation_manager
+    if forced is None or forced[0] in MANAGER_TOOLS:
+        return MANAGER_TOOLS
+    return MANAGER_TOOLS + (forced[0],)
 
 
 def _mapping(value, key, required=(), optional=()):
@@ -306,7 +325,7 @@ def route(stage, lane, access, roles, *, constraints=None) -> dict:
     result = dict(schema="orcexe.route.v1", stage=stage, lane=lane, tool=None,
                   family=None, model=None, effort=None, confidence="low",
                   basis=(["constraint:env:ORCEXE_EXECUTOR=" + executor] if executor is not None else
-                         ["constraint:env:ORCEXE_MANAGER=" + "/".join(manager)] if manager is not None else []),
+                         ["constraint:evaluation:manager=" + "/".join(manager)] if manager is not None else []),
                   skipped=[], roles_as_of=roles.as_of)
     for index, candidate in enumerate(candidates):
         origin = ("constraint:force" if forced else

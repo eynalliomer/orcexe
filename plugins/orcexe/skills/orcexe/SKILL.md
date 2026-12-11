@@ -100,6 +100,7 @@ Reason/result tables below use `| reason | code | meaning |`. `planrun` means `p
 | `ledger_head_mismatch` | 2 | task, planrun, status, do: The ledger tail differs from its anchored head ref; run `orcexe ledger verify`, then `orcexe ledger repair`. |
 | `main_repository_changed` | 1 | task, do: The executor changed the main repository. |
 | `manager_output_invalid` | 2 | map: Manager output failed the closed schema or bounds. |
+| `manager_forced_in_evaluation` | 2 | map: An evaluation run fixed the manager; `--tool` and `--model` are refused. |
 | `manager_tool_not_read_only` | 2 | map: Only Claude with the manager profile is allowed. |
 | `manager_unavailable` | 2 | map: The manager could not complete. |
 | `manager_unavailable: auth` | 2 | map: Manager failed: auth. |

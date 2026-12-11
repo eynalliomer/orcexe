@@ -2,7 +2,7 @@
 
 ### Evaluation can force the manager; Codex manages only there.
 
-- The undocumented, evaluation-only `ORCEXE_MANAGER=<tool>/<model>` forces one manager candidate for `map` and `plan` (H1/H2 of the evaluation program); every routing filter still applies. Codex gains a `manager` manifest profile (`-s read-only`, validated like the review sandbox). Its sandbox refused writes and network access but read files outside the disposable copy, unlike Claude's `--restricted` tools, so product managers stay Claude-only: `map --tool codex` is still refused, and Codex manages only under the evaluation variable. Cursor's plan/ask modes were not shown to be enforced and get no manager profile.
+- Evaluation can force one manager candidate for `map` and `plan` (H1/H2 of the evaluation program) through `eval/manager_entry.py`, which sets it in-process; every routing filter still applies. There is deliberately no environment variable or flag for it, because the mapped repository can set both; `--tool`/`--model` are refused while it is set (`manager_forced_in_evaluation`). Codex gains a `manager` manifest profile (`-s read-only`, validated like the review sandbox). Its sandbox refused writes and network access but read files outside the disposable copy, unlike Claude's `--restricted` tools, so product managers stay Claude-only: `map --tool codex` is still refused, and Codex manages only under the evaluation variable. Cursor's plan/ask modes were not shown to be enforced and get no manager profile.
 
 ### Slop scan recognises a placeholder constant under a TODO marker.
 

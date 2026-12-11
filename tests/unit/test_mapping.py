@@ -406,9 +406,10 @@ class MappingTests(MappingFixture):
             self.assertEqual(cli.main(['map', '--repo', str(self.directory)]), 2)
 
     def test_codex_manager_runs_read_only_on_the_sanitized_copy_in_evaluation(self):
-        # Decision 037: only under ORCEXE_MANAGER may Codex's -s read-only sandbox run the
-        # manager (it reads the whole disk). The fake asserts the sanitized copy.
-        self.env['ORCEXE_MANAGER'] = 'codex/gpt-6.1-sol'
+        # Decision 037: only as the in-process evaluation manager may Codex's -s read-only
+        # sandbox run the manager (it reads the whole disk). The fake asserts the sanitized copy.
+        route.set_evaluation_manager('codex/gpt-6.1-sol')
+        self.addCleanup(route.set_evaluation_manager, None)
         code, output, error = self.invoke(options=[])
         self.assertEqual((code, error), (0, ''))
         self.assertEqual(json.loads(output)['manager']['model'], 'gpt-6.1-sol')
@@ -419,6 +420,29 @@ class MappingTests(MappingFixture):
         self.assertEqual(argv[0][argv[0].index('-s') + 1], 'read-only')
         self.assertNotIn('workspace-write', argv[0])
         self.assertNotIn(str(self.main), ' '.join(argv[0]))
+
+    def test_environment_variable_does_not_choose_codex(self):
+        # Security review 2026-12-11: a repository can set environment variables for the
+        # host that runs orcexe, so the old ORCEXE_MANAGER variable must do nothing.
+        self.env['ORCEXE_MANAGER'] = 'codex/gpt-6.1-sol'
+        code, output, error = self.invoke(options=[])
+        self.assertEqual((code, error), (0, ''))
+        self.assertEqual(json.loads(output)['manager']['tool'], 'claude-code')
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        self.assertFalse(any('exec' in c['argv'] for c in calls))
+
+    def test_flags_cannot_override_the_evaluation_manager(self):
+        route.set_evaluation_manager('codex/gpt-6.1-sol')
+        self.addCleanup(route.set_evaluation_manager, None)
+        with mock.patch.object(intake, 'run_intake') as discovery:
+            for options, reason in ((['--tool', 'codex'], 'manager_tool_not_read_only'),
+                                    (['--tool', 'cursor'], 'manager_tool_not_read_only'),
+                                    (['--tool', 'claude-code'], 'manager_forced_in_evaluation'),
+                                    (['--model', 'arbitrary'], 'manager_forced_in_evaluation')):
+                with self.subTest(options=options):
+                    code, out, err = self.invoke(options=options)
+                    self.assertEqual((code, out, err.strip()), (2, '', 'not_seen: ' + reason))
+            discovery.assert_not_called()
 
     def test_manager_rejects_command_capable_tools_before_discovery(self):
         with mock.patch.object(intake, 'run_intake') as discovery:

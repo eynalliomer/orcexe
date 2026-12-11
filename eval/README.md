@@ -51,8 +51,12 @@ yeni bulgu). Tavsiye niteliğindeki bulgular (`advisory`) ayrı tutulur ve alarm
 
 ## H1/H2 — manager seçimi (harita ve plan)
 
-Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı değerlendirmeye özel
-`ORCEXE_MANAGER=<araç>/<model>` ile zorlanır (`claude-code/claude-sonnet-5-5`,
-`codex/gpt-6.1-sol`); yetki, kota ve canlı model listesi süzgeçleri geçerli kalır. Codex'in
+Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı
+`python3 eval/manager_entry.py <araç>/<model> map|plan …` ile, süreç içinden zorlanır
+(`claude-code/claude-sonnet-5-5`, `codex/gpt-6.1-sol`); yetki, kota ve canlı model listesi
+süzgeçleri geçerli kalır. Ortam değişkeni ya da bayrak bilerek yok: haritalanan depo ikisini de
+ayarlayabilir (`.claude/settings.json` `env`, `.envrc`) — güvenlik incelemesi, 2026-12-11.
+Codex manager kullanıcının `~/.codex` ayarıyla (MCP sunucuları, genel `AGENTS.md`) koşar; ölçülen
+şey "Codex, kurulu hâliyle"dir. Codex'in
 `-s read-only` kum havuzu yazmayı ve ağı reddeder ama kopyanın dışındaki dosyaları okuyabilir;
 bu yüzden Codex manager yalnız orcexe'nin kendi fikstürlerinde, değerlendirmede koşar.

@@ -305,7 +305,8 @@ Cursor review profiles can execute commands and therefore cannot manage onboardi
 explicit `--tool codex|cursor` exits 2 with `not_seen: manager_tool_not_read_only`.
 Codex's `-s read-only` sandbox refuses writes and network access but can read files
 outside the copy (measured 2026-12-11), so Codex manages only in evaluation runs on
-orcexe's own fixtures (`ORCEXE_MANAGER=codex/<model>`, see `eval/README.md`).
+orcexe's own fixtures (`eval/manager_entry.py`, see `eval/README.md`). No
+environment variable or flag can choose the manager: a mapped repository can set both.
 The default manager model is Claude Opus 5.5; `--model` overrides it.
 The brief treats repository text as
 untrusted data and instructs the manager to use only file-reading tools. Its
@@ -1349,7 +1350,8 @@ account's included minutes. Drop macOS/Windows from the matrix in
 | `head_moved` | 2 | HEAD changed while observations were being collected. |
 | `internal_error` | 70 | Internal computation failed; inspect the reported step. |
 | `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds. |
-| `manager_tool_not_read_only` | 2 | Only Claude with the manager profile is allowed (Codex only under the evaluation variable). |
+| `manager_forced_in_evaluation` | 2 | An evaluation run fixed the manager; `--tool` and `--model` are refused. |
+| `manager_tool_not_read_only` | 2 | Only Claude with the manager profile is allowed (Codex only as the evaluation manager). |
 | `manager_unavailable` | 2 | The manager could not complete. |
 | `manager_unavailable: auth` | 2 | Manager failed: auth. |
 | `manager_unavailable: failed` | 2 | Manager failed: failed. |

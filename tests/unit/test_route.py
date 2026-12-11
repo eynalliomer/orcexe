@@ -440,55 +440,72 @@ class ExecutorEnvironmentTests(unittest.TestCase):
             self.assertIn("effort_adjusted:high->low", selected["basis"])
 
 
-class ManagerEnvironmentTests(unittest.TestCase):
-    """ORCEXE_MANAGER=<tool>/<model> (evaluation only, decision 037)."""
+class EvaluationManagerTests(unittest.TestCase):
+    """route.set_evaluation_manager (evaluation only, decision 037)."""
 
     def setUp(self):
         self.roles = load_roles()
         self.access = [SEEN, Access("claude-code", "anthropic", True, "ok", None, None, None),
                        Access("cursor", "cursor", True, "ok", None, None, None)]
+        self.addCleanup(route_module.set_evaluation_manager, None)
 
     def test_forces_one_candidate_and_names_the_constraint(self):
         for value, tool, model in (("codex/" + FIRST, "codex", FIRST),
                                    ("claude-code/claude-sonnet-5-5", "claude-code", "claude-sonnet-5-5")):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": value}):
+            with self.subTest(value=value):
+                route_module.set_evaluation_manager(value)
                 selected = route("manager", "any", self.access, self.roles)
-            self.assertEqual((selected["tool"], selected["model"], selected["effort"]), (tool, model, "high"))
-            self.assertEqual(selected["basis"][:2], ["constraint:env:ORCEXE_MANAGER=" + value, "constraint:force"])
-            validate_route(selected)
+                self.assertEqual((selected["tool"], selected["model"], selected["effort"]), (tool, model, "high"))
+                self.assertEqual(selected["basis"][:2], ["constraint:evaluation:manager=" + value, "constraint:force"])
+                validate_route(selected)
 
     def test_filters_and_caller_tools_still_apply(self):
-        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/not-a-listed-model"}):
-            selected = route("manager", "any", self.access, self.roles)
+        route_module.set_evaluation_manager("codex/not-a-listed-model")
+        selected = route("manager", "any", self.access, self.roles)
         self.assertIsNone(selected["tool"])
         self.assertEqual(selected["skipped"][0]["reason"], "model_unavailable")
-        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
-            selected = route("manager", "any", self.access, self.roles, constraints={"tools": ["claude-code"]})
+        route_module.set_evaluation_manager("codex/" + FIRST)
+        selected = route("manager", "any", self.access, self.roles, constraints={"tools": ["claude-code"]})
         self.assertIsNone(selected["tool"])
         self.assertEqual(selected["skipped"][0]["reason"], "tool_not_allowed")
 
-    def test_unmeasured_tools_and_malformed_values_raise(self):
-        for value in ("cursor/composer-2.5", "codex", "codex/", "/gpt-6.1-sol", "codex/ gpt", "CODEX/x"):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": value}), \
-                    self.assertRaisesRegex(ValueError, "ORCEXE_MANAGER"):
-                route("manager", "any", self.access, self.roles)
+    def test_unmeasured_tools_and_malformed_values_raise_and_leave_it_unset(self):
+        for value in ("cursor/composer-2.5", "codex", "codex/", "/gpt-6.1-sol", "codex/ gpt",
+                      "CODEX/x", "codex/-m", 7):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "evaluation manager"):
+                    route_module.set_evaluation_manager(value)
+                self.assertIsNone(route_module.forced_manager())
 
-    def test_product_manager_tools_stay_claude_only(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(route_module.manager_tools(), ("claude-code",))
+    def test_environment_cannot_choose_the_manager(self):
+        # Security review 2026-12-11: the mapped repository can set environment
+        # variables (.claude/settings.json env, .envrc), so none may widen the manager.
         with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
-            self.assertEqual(route_module.manager_tools(), ("claude-code", "codex"))
+            self.assertIsNone(route_module.forced_manager())
+            self.assertEqual(route_module.manager_tools(), ("claude-code",))
+            selected = route("manager", "any", self.access, self.roles)
+        self.assertEqual(selected["tool"], "claude-code")
+        self.assertFalse(any("evaluation" in item for item in selected["basis"]))
+
+    def test_manager_tools_add_only_the_forced_tool(self):
+        self.assertEqual(route_module.manager_tools(), ("claude-code",))
+        route_module.set_evaluation_manager("claude-code/claude-sonnet-5-5")
+        self.assertEqual(route_module.manager_tools(), ("claude-code",))
+        route_module.set_evaluation_manager("codex/" + FIRST)
+        self.assertEqual(route_module.manager_tools(), ("claude-code", "codex"))
+        route_module.set_evaluation_manager(None)
+        self.assertEqual(route_module.manager_tools(), ("claude-code",))
         self.assertEqual([c.tool for c in self.roles.stages["manager"]["any"]], ["claude-code"])
 
     def test_other_stages_and_explicit_force_ignore_it(self):
+        expected = {stage: route(stage, lane, self.access, self.roles)
+                    for stage, lane in (("executor", "fast"), ("evaluator", "any"), ("auditor", "any"))}
+        route_module.set_evaluation_manager("codex/" + FIRST)
         for stage, lane in (("executor", "fast"), ("evaluator", "any"), ("auditor", "any")):
-            with mock.patch.dict(os.environ, {}, clear=True):
-                expected = route(stage, lane, self.access, self.roles)
-            with self.subTest(stage=stage), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "unknown"}):
-                self.assertEqual(route(stage, lane, self.access, self.roles), expected)
+            with self.subTest(stage=stage):
+                self.assertEqual(route(stage, lane, self.access, self.roles), expected[stage])
         force = {"force": {"tool": "claude-code", "model": "claude-opus-5-5", "effort": "high"}}
-        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
-            selected = route("manager", "any", self.access, self.roles, constraints=force)
+        selected = route("manager", "any", self.access, self.roles, constraints=force)
         self.assertEqual(selected["tool"], "claude-code")
 
 

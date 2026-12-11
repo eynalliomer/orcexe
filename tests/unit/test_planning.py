@@ -381,6 +381,26 @@ class PlanCLI(GitFixture):
         self.assertFalse((self.main / 'deep').exists())
         self.assertEqual(planning.EXIT_REASONS['state_dir_in_repository'], exitcodes.USAGE)
 
+    def test_manager_tools_are_claude_only_unless_set_in_process(self):
+        # Security review 2026-12-11: an environment variable must not widen the plan
+        # manager; only route.set_evaluation_manager (eval/manager_entry.py) may.
+        captured = []
+        real = route.route
+
+        def spy(stage, lane, access, roles, *, constraints=None):
+            if stage == 'manager':
+                captured.append(list((constraints or {}).get('tools', [])))
+            return real(stage, lane, access, roles, constraints=constraints)
+
+        self.env['ORCEXE_MANAGER'] = 'codex/gpt-6.1-sol'
+        with mock.patch.object(route, 'route', side_effect=spy):
+            self.invoke('--goal', 'Fix 1 typo in README.md')
+            route.set_evaluation_manager('codex/gpt-6.1-sol')
+            self.addCleanup(route.set_evaluation_manager, None)
+            # A new goal: an identical one reuses the saved plan without routing (T91).
+            self.invoke('--goal', 'Fix 2 typos in README.md')
+        self.assertEqual(captured, [['claude-code'], ['claude-code', 'codex']])
+
     def test_fake_manager_single_call_and_access_snapshot_routes_and_determinism(self):
         (self.main / 'README.md').write_text('DIRTY')
         gather = route.gather_access
