@@ -1,8 +1,14 @@
-# orcexe.roles.v1: order is a prior, not a measurement of model performance.
-# VARSAYIM: these preferences await the v0.6 evaluation program (decision 104).
+# orcexe.roles.v1: order is a prior, not a guarantee of model performance.
+# Measured cells (evaluation round 1, 2026-12-10/11; small n, see eval/README.md):
+#   manager: H1 map Opus 0.87 > Sonnet 0.83 > Codex 0.73; H2 plan all three close.
+#     Codex is not a product manager candidate: its read-only sandbox reads the whole disk.
+#   executor: H3 acceptance Codex 10/10, Sonnet 9/12, Cursor 9/12 (fast+standard).
+#   auditor: H5 Opus caught 6/6 with 3/6 false alarms; Codex 3/6, 0 false alarms.
+#   evaluator: H6 (non-code verifier) Sonnet, Opus, Codex all 5/5 hard, 0 false alarms.
+# Lanes and efforts without a measurement remain the decision-104 prior (VARSAYIM).
 version: 1
-as_of: 2026-11-22
-evidence: "VARSAYIM — karar 104; v0.6 değerlendirme programında ölçülecek"
+as_of: 2026-12-11
+evidence: "eval round 1 (H1 H2 H3 H5 H6), 2026-12-11; unmeasured cells VARSAYIM (karar 104)"
 stages:
   manager: {any: [{tool: claude-code, model: claude-opus-5-5, effort: high}]}
   executor:
