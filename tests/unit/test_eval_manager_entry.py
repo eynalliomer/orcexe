@@ -31,6 +31,8 @@ class ManagerEntryTests(unittest.TestCase):
 
     def test_refuses_other_commands_and_unmeasured_managers_without_running(self):
         for argv in ([], ["codex/gpt-6.1-sol"], ["codex/gpt-6.1-sol", "task"],
+                     ["codex/gpt-6.1-sol", "map", "--tool", "claude-code"],
+                     ["codex/gpt-6.1-sol", "plan", "--model", "x"],
                      ["cursor/composer-2.5", "map"], ["codex/-m", "plan"]):
             with self.subTest(argv=argv), mock.patch.object(ENTRY.cli, "main") as run, \
                     redirect_stderr(io.StringIO()) as error:

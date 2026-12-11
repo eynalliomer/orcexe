@@ -296,7 +296,10 @@ def _isolated_env(directory):
     home = directory / "home"
     home.mkdir()
     config = directory / "gitconfig"
-    config.write_text("", encoding="utf-8")
+    # No automatic gc/maintenance: a detached one could still write objects while
+    # the temporary directory is removed ("Directory not empty: 'objects'", seen on 3.9).
+    config.write_text("[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n",
+                      encoding="utf-8")
     templates = directory / "templates"
     templates.mkdir()
     email = "eval" + chr(64) + "example.invalid"

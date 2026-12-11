@@ -48,6 +48,10 @@ def main(argv):
     if len(argv) < 2 or argv[1] not in ("map", "plan"):
         print("usage: manager_entry.py <tool>/<model> map|plan [options]", file=sys.stderr)
         return 2
+    if "--tool" in argv[2:] or "--model" in argv[2:]:
+        # The forced manager is the whole choice; a flag would bypass its checks.
+        print("not_seen: manager_forced_in_evaluation", file=sys.stderr)
+        return 2
     if _tree(_target(argv[2:]), "HEAD") not in fixture_trees():
         print("not_seen: not_an_evaluation_fixture", file=sys.stderr)
         return 2

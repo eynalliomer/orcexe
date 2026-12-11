@@ -435,10 +435,9 @@ class MappingTests(MappingFixture):
         route.set_evaluation_manager('codex/gpt-6.1-sol')
         self.addCleanup(route.set_evaluation_manager, None)
         with mock.patch.object(intake, 'run_intake') as discovery:
+            # --tool claude-code / --model are refused earlier, by eval/manager_entry.py.
             for options, reason in ((['--tool', 'codex'], 'manager_tool_not_read_only'),
-                                    (['--tool', 'cursor'], 'manager_tool_not_read_only'),
-                                    (['--tool', 'claude-code'], 'manager_forced_in_evaluation'),
-                                    (['--model', 'arbitrary'], 'manager_forced_in_evaluation')):
+                                    (['--tool', 'cursor'], 'manager_tool_not_read_only')):
                 with self.subTest(options=options):
                     code, out, err = self.invoke(options=options)
                     self.assertEqual((code, out, err.strip()), (2, '', 'not_seen: ' + reason))

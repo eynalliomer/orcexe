@@ -1350,7 +1350,6 @@ account's included minutes. Drop macOS/Windows from the matrix in
 | `head_moved` | 2 | HEAD changed while observations were being collected. |
 | `internal_error` | 70 | Internal computation failed; inspect the reported step. |
 | `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds. |
-| `manager_forced_in_evaluation` | 2 | An evaluation run fixed the manager; `--tool` and `--model` are refused. |
 | `manager_tool_not_read_only` | 2 | Only Claude with the manager profile is allowed (Codex only as the evaluation manager). |
 | `manager_unavailable` | 2 | The manager could not complete. |
 | `manager_unavailable: auth` | 2 | Manager failed: auth. |

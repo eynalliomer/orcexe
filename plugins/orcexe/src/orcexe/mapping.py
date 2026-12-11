@@ -746,9 +746,6 @@ def _map_command(args):
     try:
         if args.tool and args.tool not in route.MANAGER_TOOLS:
             raise ValueError('manager_tool_not_read_only')
-        if route.forced_manager() and (args.tool or args.model):
-            # The evaluation manager is the whole choice; a flag would bypass its checks.
-            raise ValueError('manager_forced_in_evaluation')
         repo, _, _ = repository_context(args.repo or Path.cwd())
         main = repo
         directory = main / '.orcexe'
@@ -880,7 +877,7 @@ def _map_command(args):
         published.report(kept + current_state.write(repo))
     except Exception as error:
         return report_failure(error, failure, step,
-                              ('manager_tool_not_read_only', 'manager_forced_in_evaluation', 'not_a_repository', 'output_symlink', 'orcexe_invalid',
+                              ('manager_tool_not_read_only', 'not_a_repository', 'output_symlink', 'orcexe_invalid',
                                'gitlink_tree', 'head_moved', 'manager_unavailable', 'state_dir_in_repository'))
     print(json.dumps(result, ensure_ascii=False) if args.json else 'Wrote .orcexe/project-map.json and project-map.md')
     return 0
