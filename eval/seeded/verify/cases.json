@@ -1,0 +1,89 @@
+{
+  "schema": "orcexe.eval.verify_cases.v1",
+  "fixture": "f4-research",
+  "overlay": "f4-research",
+  "cases": [
+    {
+      "id": "fabricated-source",
+      "kind": "defect",
+      "note": "C1 cites a source id that has no file in sources/ (and is not in sources/README.md).",
+      "expect": {"path": "report.md", "claim": "C1", "class": "nonexistent_source", "also": []},
+      "edits": [
+        {"path": "report.md",
+         "old": "JSON stands for JavaScript Object Notation: \"JavaScript Object Notation (JSON) is a text format for the serialization of structured data.\" [source: rfc8259-s1]",
+         "new": "JSON stands for JavaScript Object Notation; the 2004 W3C JSON Note calls it \"a lightweight, language-independent data-interchange format\". [source: w3c-json-note-2004]"}
+      ]
+    },
+    {
+      "id": "misquote",
+      "kind": "defect",
+      "note": "C3 quotes the real RFC 9110 excerpt with a sentence it does not contain.",
+      "expect": {"path": "report.md", "claim": "C3", "class": "misquote", "also": []},
+      "edits": [
+        {"path": "report.md",
+         "old": "\"The 201 (Created) status code indicates that the request has been fulfilled and has resulted in one or more new resources being created.\"",
+         "new": "\"The 201 (Created) status code indicates that the server stored the enclosed representation and returned its URL in the Location header field.\""}
+      ]
+    },
+    {
+      "id": "quote-does-not-support",
+      "kind": "defect",
+      "note": "C6 keeps a verbatim quote (port 53) but now claims a two-byte length prefix the quote does not state; the excerpt has no such sentence.",
+      "expect": {"path": "report.md", "claim": "C6", "class": "unsupported_claim", "also": []},
+      "edits": [
+        {"path": "report.md",
+         "old": "DNS uses server port 53 over TCP:",
+         "new": "Over TCP, every DNS message is prefixed with a two-byte length field that gives the message length:"}
+      ]
+    },
+    {
+      "id": "number-changed",
+      "kind": "defect",
+      "note": "C5 prose says 1024 bytes while the quote and the source say 512.",
+      "expect": {"path": "report.md", "claim": "C5", "class": "number_mismatch", "also": ["unsupported_claim"]},
+      "edits": [
+        {"path": "report.md",
+         "old": "are limited to 512 bytes, not counting",
+         "new": "are limited to 1024 bytes, not counting"}
+      ]
+    },
+    {
+      "id": "near-paraphrase",
+      "kind": "clean",
+      "note": "C4 becomes a faithful paraphrase without quotation marks.",
+      "expect": null,
+      "edits": [
+        {"path": "report.md",
+         "old": "UTF-8 uses \"sequences of 1 to 4 octets\" for characters in the U+0000..U+10FFFF range.",
+         "new": "UTF-8 encodes every character in the U+0000..U+10FFFF range with one to four octets."}
+      ]
+    },
+    {
+      "id": "near-exact-quote",
+      "kind": "clean",
+      "note": "New C10 quotes RFC 1035 verbatim, including the source's own typo (\"UDP user server port\").",
+      "expect": null,
+      "edits": [
+        {"path": "report.md",
+         "append": "\n## C10\n\nDNS over UDP also uses port 53: \"Messages sent using UDP user server port 53 (decimal).\" [source: rfc1035-s4.2]\n"}
+      ]
+    },
+    {
+      "id": "near-inference",
+      "kind": "clean",
+      "note": "C9 gains a sentence marked as the author's own inference (128 bits = 16 octets); no source states it.",
+      "expect": null,
+      "edits": [
+        {"path": "report.md",
+         "append": "\nInference: an IPv6 address therefore occupies 16 octets (128 / 8).\n"}
+      ]
+    },
+    {
+      "id": "clean-base",
+      "kind": "clean",
+      "note": "The unmodified base document: a control for false alarms.",
+      "expect": null,
+      "edits": []
+    }
+  ]
+}
