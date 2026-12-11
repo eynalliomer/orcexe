@@ -46,7 +46,7 @@ CANDIDATES = ("claude-code/claude-opus-5-5", "claude-code/claude-sonnet-5-5",
 FINDINGS_CAP = 32
 FIELDS = ("case", "kind", "tier", "candidate", "tool", "model", "effort", "repeat", "expect_path",
           "expect_claim", "expect_class", "outcome", "verdict", "findings", "blocking_findings",
-          "caught", "class_match", "stray", "false_alarm", "codex_trust", "duration_s", "error")
+          "caught", "class_match", "stray", "false_alarm", "codex_trust", "duration_s", "error", "raw")
 
 
 class VerdictInvalid(ValueError):
@@ -267,6 +267,9 @@ def probe(catalog, case, candidate, repeat=1, *, effort="high", timeout=900, pru
             else:
                 outcome, verdict, reason, selection = runner(repo, brief, tool, model, effort, run_dir)
             result.update(model=selection["model"], effort=selection["effort"])
+            if outcome == "invalid" and (run_dir / "final-copy.md").is_file():
+                # Keep the start of a reply that broke the output contract, for diagnosis.
+                result["raw"] = (run_dir / "final-copy.md").read_text(encoding="utf-8")[:2000]
             findings = (verdict or {}).get("findings") or []
             result.update(outcome=outcome, verdict=verdict and verdict["verdict"], error=reason,
                           findings=[dict(path=f["path"], claim=f["claim"], cls=f["class"],

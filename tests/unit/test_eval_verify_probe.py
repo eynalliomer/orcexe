@@ -268,6 +268,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result["error"], "RuntimeError: adapter exploded")
         self.assertIsNone(result["caught"])
 
+    def test_an_invalid_reply_is_kept_for_diagnosis(self):
+        def prose(repo, brief, tool, model, effort, run_dir):
+            (Path(run_dir) / "final-copy.md").write_text("All claims look fine.", encoding="utf-8")
+            return "invalid", None, "verdict_invalid_json", dict(tool=tool, model=model, effort=effort)
+
+        catalog, cases = PROBE.load_cases()
+        result = PROBE.probe(catalog, cases[0], "claude-code/claude-sonnet-5-5", runner=prose, prune=False)
+        self.assertEqual((result["outcome"], result["raw"], result["caught"]),
+                         ("invalid", "All claims look fine.", None))
+
     def test_arguments(self):
         for argv in (["--case", "misquote"], ["--candidate", "gemini/x"],
                      ["--candidate", "codex/gpt-6.1-sol", "--case", "nonexistent"]):

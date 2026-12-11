@@ -75,6 +75,13 @@ dördünü doğru iddia ve sınıfla yakaladı, dört temiz vakada alarm yok. Co
 gerçek gevşekliği (C2, C8) bulduğu için taban düzeltildi; o çağrının `stray` sayısı eski tabana aittir.
 Tek tekrar ve kolay tohumlar: ayırt edici değil, daha zor vaka ve `--repeat` gerekir.
 
+İkinci tur (2026-12-11, `--tier hard` + kolay vakalar, sonuç `eval/results/h6-round2/`): beş zor kusur
+(MUST→SHOULD, doğru sayı yanlış birim, doğru alıntı yanlış bölüm, dört doğru atıflı paragrafa gömülü hata,
+"heuristically" yerine "always") ve iki zor temiz vaka (iç tırnaklı birebir alıntı, farklı sözcüklerle doğru
+özet). Sonnet, Opus ve Codex zor kusurların 5/5'ini doğru sınıfla yakaladı, zor temizlerde alarm yok;
+kolay vakalarda Sonnet bir kez sözleşme dışı yanıt verdi (`invalid`, yanıtın başı artık `raw` alanında).
+Hâlâ ayırt edici değil: tavan etkisi. Sonraki adım `--repeat` ve uzun, çok kaynaklı belge.
+
 ## H1/H2 — manager seçimi (harita ve plan)
 
 Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı
