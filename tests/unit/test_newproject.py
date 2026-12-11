@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -451,3 +453,31 @@ class ProjectStateTests(GitFixture):
                 for observe in (intake.repository_root, newproject.project_state):
                     with self.assertRaisesRegex(intake.IntakeError, '^not_a_repository$'):
                         observe(path)
+
+
+class StackDataTests(unittest.TestCase):
+    """The starter-stack table is experience-pack data (0.5f N2), validated closed."""
+
+    def test_table_matches_the_former_constant(self):
+        self.assertEqual([s['id'] for s in newproject.STACKS],
+                         ['python-cli', 'typescript-web', 'go-cli', 'rust-cli'])
+        self.assertEqual(newproject.STACKS[2]['test'], 'GOPROXY=off GOSUMDB=off go test ./...')
+        self.assertEqual(newproject.STACKS[3]['lint'], 'cargo clippy --offline -- -D warnings')
+
+    def test_bad_shapes_are_refused(self):
+        good = ('version: 1\nstacks:\n  - {id: a, label: A, test: t, lint: l}\n')
+        bad = (good.replace('version: 1', 'version: 2'),
+               good.replace(', lint: l', ''),
+               good.replace('lint: l', 'lint: l, extra: x'),
+               good + '  - {id: a, label: B, test: t, lint: l}\n',
+               good.replace('test: t', 'test: ""'),
+               'version: 1\nstacks: []\n')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'stacks.yaml'
+            path.write_text(good)
+            self.assertEqual(newproject.load_stacks(path)[0]['id'], 'a')
+            for text in bad:
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    with self.assertRaises(ValueError):
+                        newproject.load_stacks(path)

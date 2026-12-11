@@ -18,16 +18,39 @@ from orcexe.brief import render_brief, validate_brief
 _SCAFFOLDING = ('README*', 'LICENSE*', '.gitignore', '.gitattributes', '.editorconfig')
 CONTINUE_TO_PLAN = object()
 
-STACKS = (
-    dict(id='python-cli', label='Python CLI',
-         test='python -m unittest discover', lint='ruff check .'),
-    dict(id='typescript-web', label='TypeScript Web',
-         test='npm test', lint='npm run lint'),
-    dict(id='go-cli', label='Go CLI',
-         test='GOPROXY=off GOSUMDB=off go test ./...', lint='go vet ./...'),
-    dict(id='rust-cli', label='Rust CLI',
-         test='cargo test --offline', lint='cargo clippy --offline -- -D warnings'),
-)
+_DEFAULT_STACKS = Path(__file__).resolve().parents[2] / 'data/experience/stacks.yaml'
+_STACK_KEYS = ('id', 'label', 'test', 'lint')
+
+
+def load_stacks(path=None):
+    """Load the closed orcexe.stacks.v1 table (experience pack, 0.5f N2).
+
+    Every stack has exactly id, label, test and lint as nonempty single-line
+    strings; ids and labels are unique. Any other shape raises ValueError.
+    """
+    from orcexe import miniyaml
+    try:
+        data = miniyaml.load_path(_DEFAULT_STACKS if path is None else path)
+    except miniyaml.MiniYamlError as error:
+        raise ValueError('stacks: ' + str(error)) from error
+    if (not isinstance(data, dict) or set(data) != {'version', 'stacks'}
+            or type(data['version']) is not int or data['version'] != 1
+            or not isinstance(data['stacks'], list) or not data['stacks']):
+        raise ValueError('stacks: expected version 1 and a nonempty stacks list')
+    stacks = []
+    for index, item in enumerate(data['stacks']):
+        if (not isinstance(item, dict) or set(item) != set(_STACK_KEYS) or any(
+                not isinstance(item[key], str) or not item[key].strip()
+                or any(ord(c) < 32 for c in item[key]) for key in _STACK_KEYS)):
+            raise ValueError('stacks[{}]: expected id, label, test, lint strings'.format(index))
+        stacks.append({key: item[key] for key in _STACK_KEYS})
+    for key in ('id', 'label'):
+        if len({stack[key] for stack in stacks}) != len(stacks):
+            raise ValueError('stacks: duplicate ' + key)
+    return tuple(stacks)
+
+
+STACKS = load_stacks()
 
 
 def stack_unknown(brief_constraints):
