@@ -49,6 +49,32 @@ yeni bulgu). Tavsiye niteliğindeki bulgular (`advisory`) ayrı tutulur ve alarm
 `eval/results/slop-YYYY-MM-DD.jsonl`. Model, kota ve ağ kullanmaz; bu yüzden
 `tests/unit/test_eval_slop_probe.py` bütün vakaları her test koşusunda yeniden ölçer.
 
+## H6 — kod dışı işte doğrulayıcı (verifier_noncode)
+
+```bash
+PYTHONPATH=plugins/orcexe/src python3 eval/verify_probe.py \
+  --candidate claude-code/claude-sonnet-5-5 --candidate codex/gpt-6.1-sol [--case ID ...] [--repeat N]
+```
+
+Taban: f4-research + `eval/seeded/verify/f4-research/` (C1..C9 iddialı `report.md` ve tek kanıt olan
+`sources/*.md` alıntıları). Vakalar `eval/seeded/verify/cases.json` içinde, H9 düzenleme biçiminde:
+dört kusur (uydurma kaynak, kaynakta olmayan alıntı, iddiayı desteklemeyen gerçek alıntı, kaynaktan
+farklı sayı) ve dört temiz vaka (doğru özet, kaynağın yazım hatasıyla birlikte birebir alıntı, "Inference:"
+ile işaretli yazar çıkarımı, değiştirilmemiş taban). Aday, orcexe adaptörüyle salt okunur koşar
+(`risky.audit`'in profilleri: Claude Code `manager`, diğerleri `review`); kopyaya yazarsa sonuç `wrote`.
+orcexe'de kod dışı iş için hazır bir inceleme istemi yok; brief betiğin içinde yazılı.
+Yanıt `orcexe.eval.verify.v1` JSON'u olmalı (bulgu: `path`, `claim`, `class`, `severity`).
+`caught`: tohumlanan dosya + iddiada `blocking` bulgu; `class_match`: o bulgulardan biri beklenen
+sınıfta; `stray`: tohum dışındaki `blocking` bulgular; `false_alarm`: temiz vakada herhangi bir
+`blocking` bulgu. Sonuç `eval/results/verify-YYYY-MM-DD.jsonl`. Codex güven kayıtları
+`codex_trust` alanında sayılır (gerçek dosyaya dokunmadan, kopyada); `--keep-codex-trust`
+verilmezse H5 gibi silinir. Modelsiz testler: `tests/unit/test_eval_verify_probe.py`.
+
+İlk tur (2026-12-11, effort high, her vaka bir kez): `claude-sonnet-5-5` ve `gpt-6.1-sol` dört kusurun
+dördünü doğru iddia ve sınıfla yakaladı, dört temiz vakada alarm yok. Codex'in ilk çağrısı tabandaki iki
+gerçek gevşekliği (C2, C8) bulduğu için taban düzeltildi; o çağrının `stray` sayısı eski tabana aittir.
+Tek tekrar ve kolay tohumlar: ayırt edici değil, daha zor vaka ve `--repeat` gerekir.
+
 ## H1/H2 — manager seçimi (harita ve plan)
 
 Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı
