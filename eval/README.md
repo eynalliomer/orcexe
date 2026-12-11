@@ -125,3 +125,17 @@ aynı gerekçe: hedef depo ikisini de ayarlayabilir).
 - Zayıflık: aile brief'i nötrde olmayan bir bilgi de ekler (kapının test komutu). Fark çıkarsa stil mi,
   komut bilgisi mi ayrılamaz; ayırmak için üçüncü bir stil (nötr + komut) gerekir. Model ailesi araca
   göre seçilir (Cursor'da Claude/GPT modeli koşsa da `cursor`).
+
+İlk tur (2026-12-11, f2-cli, tekrar 1; n çok küçük, sonuç değil boru hattı kanıtı):
+
+| görev | yürütücü | nötr | aile |
+|---|---|---|---|
+| T1 | claude-code/claude-sonnet-5-5 | red, 1 deneme | red, 0 deneme (plan riskli şeride düştü) |
+| T3 | claude-code/claude-sonnet-5-5 | kabul, 1 | kabul, 1 |
+| T5 | claude-code/claude-sonnet-5-5 | red, 3 (deneme bitti) | kabul, 1 |
+| T3 | codex/gpt-6.1-sol | kabul, 1 | kabul, 1 |
+| T5 | codex/gpt-6.1-sol | kabul, 1 | kabul, 1 |
+
+T1 H8'e uygun değil: planlayıcı "remove" yüzünden görevi (ya da alt görevini) riskli şeride atıyor,
+sözleşme onayı beklendiği için yürütücü hiç koşmuyor ya da iniş olmuyor — stilden bağımsız. Sonraki
+turlar hızlı/standart kalan görevlerle (T3, T4, T5) ve birkaç tekrarla yapılmalı.
