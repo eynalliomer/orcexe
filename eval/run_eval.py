@@ -86,8 +86,11 @@ def stand_in_choices(form):
     return choices
 
 
-def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
+def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S, entry=None, entry_args=()):
     """Drive CLI-owned state with the executor forced through ORCEXE_EXECUTOR.
+
+    entry/entry_args run an evaluation entry script instead of `-m orcexe`
+    (H8: eval/brief_style_entry.py <style>).
 
     Report the latest actual model per planned task, leaving mixed or unknown
     models/lanes as None. Audit findings include all recorded attempts and calls.
@@ -96,10 +99,11 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S):
     env = dict(env, ORCEXE_EXECUTOR=EXECUTOR_ENV[executor])
 
     def _orcexe_call(*arguments):
-        completed = _orcexe(repo, env, *arguments, timeout=timeout)
+        call = (*entry_args, *arguments)
+        completed = _orcexe(repo, env, *call, timeout=timeout, entry=entry)
         if completed.returncode != 0 and "manager_output_invalid" in (completed.stderr or ""):
             # One retry for a malformed model reply (seen on map and plan).
-            completed = _orcexe(repo, env, *arguments, timeout=timeout)
+            completed = _orcexe(repo, env, *call, timeout=timeout, entry=entry)
         return completed
 
     _orcexe_call("map", "--json").check_returncode()
@@ -408,8 +412,10 @@ def run_once(args):
                 _git(repo, env, "apply", str(args.seed_path.resolve()))
                 _git(repo, env, "add", "--all")
                 _git(repo, env, "commit", "-m", "Eval seed: " + args.seed)
-            observed = invoke_orcexe(repo, args.task_spec, args.executor, env,
-                                     timeout=args.timeout)
+            # A probe may wrap the call (H8 reads token usage before cleanup).
+            invoke = getattr(args, "invoke", None) or invoke_orcexe
+            observed = invoke(repo, args.task_spec, args.executor, env,
+                              timeout=args.timeout)
             result["error"] = observed.get("error")
             for field in ("model", "actual_lane", "attempts", "lane_basis"):
                 result[field] = observed.get(field)

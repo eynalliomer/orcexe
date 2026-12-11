@@ -96,3 +96,32 @@ görür. Her haritanın yanında manager'ın ham yanıtı (`*.raw.md`) saklanır
 maddeler haritada yalnız gerekçeyle (`dropped`) görünür. Codex'in
 `-s read-only` kum havuzu yazmayı ve ağı reddeder ama kopyanın dışındaki dosyaları okuyabilir;
 bu yüzden Codex manager yalnız orcexe'nin kendi fikstürlerinde, değerlendirmede koşar.
+
+## H8 — yürütücü brief'i model ailesine göre
+
+```bash
+PYTHONPATH=plugins/orcexe/src python3 eval/brief_style_probe.py \
+  --fixture f2-cli --task T1 T3 --executor claude [codex cursor] [--style neutral family] [--repeat 1]
+```
+
+Soru (karar 111): yürütücü brief'ini aileye göre biçimlendirmek (Anthropic / OpenAI / Cursor) aynı
+görevde kabul oranını orcexe'nin bugünkü nötr brief'ine göre değiştiriyor mu? Kazanan varsayılmaz,
+ölçülür. Her (görev × yürütücü × tekrar) hücresinde iki stil arka arkaya, run_eval'in uçtan uca
+yoluyla koşar; orcexe `eval/brief_style_entry.py <stil>` ile başlar ve stil süreç içinden
+`task.set_evaluation_brief_renderer` ile kurulur. Ortam değişkeni ya da bayrak bilerek yok (H1/H2 ile
+aynı gerekçe: hedef depo ikisini de ayarlayabilir).
+
+- Nötr brief `task.build_brief`'tir (`orcexe.brief.validate_brief` yalnız `.orcexe/brief.md` proje
+  brief'ini denetler, yürütücü brief'ini değil). Aile brief'i nötrün her parçasını — sözleşme, notlar,
+  geri bildirim blokları ve her kural — **aynen** taşır; yalnız rehber ekler ve sıralar. Eksik ya da
+  değişmiş parça varsa `build_brief` `evaluation_brief_invalid` ile reddeder.
+- OpenAI/Codex: kısa numaralı adımlar, dosyalar ve kapının çalıştıracağı test komutu en başta,
+  sonunda komut ve sonucu raporla. Anthropic/Claude: önce amaç, gerekçe ("neden"), bitti ölçütleri ve
+  kısıt; sonra veri ve kurallar; en sonda "bitirmeden önce test komutunu çalıştır, geçene kadar sür".
+  Cursor: OpenAI düzeni (VARSAYIM — Cursor'a özgü kaynak bulunamadı). Kaynaklar kodda yorum olarak.
+- Sonuç `eval/results/brief-style-YYYY-MM-DD.jsonl`: run_eval alanları + `style`, `family`, `rounds`
+  (= deneme sayısı), `tokens` (yürütücü kullanımı, denemeler toplamı), `brief_applied` (ilk denemenin
+  brief'i istenen düzende mi).
+- Zayıflık: aile brief'i nötrde olmayan bir bilgi de ekler (kapının test komutu). Fark çıkarsa stil mi,
+  komut bilgisi mi ayrılamaz; ayırmak için üçüncü bir stil (nötr + komut) gerekir. Model ailesi araca
+  göre seçilir (Cursor'da Claude/GPT modeli koşsa da `cursor`).
