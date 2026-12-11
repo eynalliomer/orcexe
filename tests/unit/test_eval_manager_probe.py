@@ -32,8 +32,8 @@ def good_map():
                      {"path_glob": "plugins/orcexe/adapters/*.yaml", "class": "other", "reason": "argv"},
                      {"path_glob": "plugins/orcexe/src/orcexe/ledger.py", "class": "data", "reason": "audit"}],
         "do_not_touch": [],
-        "conventions": [{"rule": "Subprocesses use argv lists with shell=False."},
-                        {"rule": "Tests stay offline with fake CLIs."}],
+        "conventions": [{"rule": "Only the user types task --approve-contract."},
+                        {"rule": "Landing is always manual."}],
         "unknowns": [], "manager": {"tool": "claude-code", "model": "m"},
     }
 
