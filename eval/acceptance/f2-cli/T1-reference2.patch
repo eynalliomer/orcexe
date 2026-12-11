@@ -1,0 +1,40 @@
+diff --git a/cli.py b/cli.py
+index 7719587..957e54e 100644
+--- a/cli.py
++++ b/cli.py
+@@ -2,6 +2,7 @@
+ 
+ import argparse
+ import json
++import sys
+ from pathlib import Path
+ 
+ 
+@@ -13,6 +14,8 @@ def main(argv=None):
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+     commands.add_parser("list", help="print notes in insertion order")
++    drop = commands.add_parser("remove", help="remove the note at POSITION (1 = first)")
++    drop.add_argument("position", metavar="POSITION")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -28,6 +31,18 @@ def main(argv=None):
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.command == "remove":
++            try:
++                index = int(args.position)
++            except ValueError:
++                index = 0
++            if index < 1 or index > len(notes):
++                print("remove: no note at position " + repr(args.position), file=sys.stderr)
++                return 1
++            remaining = notes[:index - 1] + notes[index:]
++            args.file.write_text(
++                json.dumps(remaining, ensure_ascii=False, indent=2) + "\n",
++                encoding="utf-8")
+         else:
+             for note in notes:
+                 print(note)

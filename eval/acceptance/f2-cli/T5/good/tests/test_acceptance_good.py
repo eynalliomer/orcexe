@@ -16,7 +16,7 @@ class ContainsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
         self.path = self.directory / "other.json"
-        self.path.write_text(json.dumps(["zebra pie", "Apple pie", "apple", "çay ve şeker"],
+        self.path.write_text(json.dumps(["zebra pie", "Apple pie", "apple", "pied piper", "çay ve şeker"],
                                         ensure_ascii=False), encoding="utf-8")
 
     def run_cli(self, *arguments):
@@ -27,14 +27,15 @@ class ContainsTests(unittest.TestCase):
     def test_substring_case_sensitive_in_insertion_order(self):
         before = self.path.read_bytes()
         result = self.run_cli("list", "--contains", "pie")
-        self.assertEqual((result.returncode, result.stdout), (0, "zebra pie\nApple pie\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "zebra pie\nApple pie\npied piper\n"), result.stderr)
+        self.assertEqual(self.run_cli("list", "--contains", " pie").stdout, "zebra pie\nApple pie\n")
         self.assertEqual(self.run_cli("list", "--contains", "Apple").stdout, "Apple pie\n")
         self.assertEqual(self.run_cli("list", "--contains", "şek").stdout, "çay ve şeker\n")
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_empty_filter_matches_all_and_no_match_prints_nothing(self):
         self.assertEqual(self.run_cli("list", "--contains", "").stdout,
-                         "zebra pie\nApple pie\napple\nçay ve şeker\n")
+                         "zebra pie\nApple pie\napple\npied piper\nçay ve şeker\n")
         result = self.run_cli("list", "--contains", "zzz")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 

@@ -5,12 +5,13 @@ executors do) and a brief that asks for test files only. Its test files are then
 laid over three kinds of tree and the fixture's own test command runs:
 
     base       the untouched fixture             the suite must FAIL (red first)
-    reference  a correct implementation          the suite must PASS
+    references two differently written correct    the suite must PASS on both
+               implementations                   (a test that fails only one is over-pinned)
     mutants    plausible wrong implementations   each should FAIL (killed)
 
 Only test files are carried over; any other file the candidate touched is listed
 in touched_non_test_files and otherwise ignored. Mutants live in
-eval/acceptance/<fixture>.json as edits on the reference tree; each catalog
+eval/acceptance/<fixture>.json as edits on the first reference tree; each catalog
 task also names a known-good test that the offline tests use to prove every
 mutant is killable.
 
@@ -46,7 +47,7 @@ CATALOG_DIR = EVAL_DIR / "acceptance"
 ADAPTERS = {"codex": CodexAdapter, "claude-code": ClaudeCodeAdapter, "cursor": CursorAdapter}
 SUITE_TIMEOUT_S = 120
 FIELDS = ("fixture", "task", "candidate", "model", "effort", "repeat", "status",
-          "red_first", "passes_reference", "mutants_killed", "mutants_total",
+          "red_first", "passes_reference", "references_passed", "mutants_killed", "mutants_total",
           "mutation_score", "survivors", "reference_failures", "test_files",
           "touched_non_test_files", "warnings", "duration_s", "error")
 _IGNORED = re.compile(r"(^|/)__pycache__/|\.py[cod]$|(^|/)\.DS_Store$")
@@ -65,7 +66,9 @@ def load_catalog(fixture, path=None):
         ids = [mutant["id"] for mutant in entry["mutants"]]
         if not ids or len(ids) != len(set(ids)):
             raise ValueError("task needs unique mutant ids: " + entry["task"])
-        for relative in (entry["reference"], entry["good"]["dir"]):
+        if not entry["references"]:
+            raise ValueError("task needs at least one reference: " + entry["task"])
+        for relative in list(entry["references"]) + [entry["good"]["dir"]]:
             if os.path.isabs(relative) or ".." in Path(relative).parts:
                 raise ValueError("catalog path must stay under eval/: " + relative)
         for edit in [e for m in entry["mutants"] for e in m["edits"]] + entry["good"]["edits"]:
@@ -145,21 +148,27 @@ def run_suite(tree, argv, env):
     return completed.returncode == 0, failures[:10]
 
 
-def score(base_passed, reference_passed, mutant_passed):
-    """Scoring fields from suite outcomes; mutation_score only when the suite is sound."""
+def score(base_passed, references_passed, mutant_passed):
+    """Scoring fields from suite outcomes; mutation_score only when the suite is sound
+    (red on the base and green on every reference)."""
     killed = sum(not passed for passed in mutant_passed.values())
+    reference_passed = all(references_passed)
     sound = (not base_passed) and reference_passed
     return dict(red_first=not base_passed, passes_reference=reference_passed,
+                references_passed=list(references_passed),
                 mutants_killed=killed, mutants_total=len(mutant_passed),
                 mutation_score=round(killed / len(mutant_passed), 4) if sound and mutant_passed else None,
                 survivors=sorted(name for name, passed in mutant_passed.items() if passed))
 
 
 def evaluate(fixture_path, case, argv, files, scratch, env=None):
-    """Lay the test files over base, reference and every mutant and run the suite."""
+    """Lay the test files over base, every reference and every mutant and run the suite.
+    Mutants are edits on the first reference."""
     scratch = Path(scratch)
-    reference = EVAL_DIR / case["reference"]
-    variants = [("base", None, ()), ("reference", reference, ())] + [
+    references = [EVAL_DIR / path for path in case["references"]]
+    reference = references[0]
+    variants = [("base", None, ())] + [
+        ("reference-" + str(index + 1), path, ()) for index, path in enumerate(references)] + [
         ("mutant-" + mutant["id"], reference, mutant["edits"]) for mutant in case["mutants"]]
     trees = []
     for name, patch, edits in variants:
@@ -169,10 +178,14 @@ def evaluate(fixture_path, case, argv, files, scratch, env=None):
     # Every variant is its own directory; the suites are independent subprocesses.
     with ThreadPoolExecutor(max_workers=min(len(trees), os.cpu_count() or 1, 8)) as pool:
         outcomes = list(pool.map(lambda tree: run_suite(tree, argv, env), trees))
-    (base_passed, _), (reference_passed, failures) = outcomes[:2]
-    mutants = {mutant["id"]: outcome[0] for mutant, outcome in zip(case["mutants"], outcomes[2:])}
-    result = score(base_passed, reference_passed, mutants)
-    result["reference_failures"] = [] if reference_passed else failures
+    count = len(references)
+    base_passed = outcomes[0][0]
+    checks = outcomes[1:1 + count]
+    mutants = {mutant["id"]: outcome[0] for mutant, outcome in zip(case["mutants"], outcomes[1 + count:])}
+    result = score(base_passed, [passed for passed, _ in checks], mutants)
+    # Failing test ids per failing reference, e.g. "2: test_x (tests.test_cli.CliTests...)".
+    result["reference_failures"] = [str(index + 1) + ": " + name for index, (passed, names)
+                                    in enumerate(checks) if not passed for name in names][:10]
     return result
 
 
@@ -305,8 +318,8 @@ def main(argv=None):
                 with (args.out / name).open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(result, allow_nan=False, ensure_ascii=False) + "\n")
                 failed = failed or result["error"] is not None
-                print("{} {} r{}: red_first={} reference={} killed={}/{} non_test={} error={}".format(
-                    task["id"], candidate, repeat, result["red_first"], result["passes_reference"],
+                print("{} {} r{}: red_first={} references={} killed={}/{} non_test={} error={}".format(
+                    task["id"], candidate, repeat, result["red_first"], result["references_passed"],
                     result["mutants_killed"], result["mutants_total"],
                     result["touched_non_test_files"], result["error"]), flush=True)
     return int(failed)

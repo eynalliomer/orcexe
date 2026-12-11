@@ -1,0 +1,34 @@
+diff --git a/cli.py b/cli.py
+index 7719587..e35610b 100644
+--- a/cli.py
++++ b/cli.py
+@@ -2,6 +2,7 @@
+ 
+ import argparse
+ import json
++import sys
+ from pathlib import Path
+ 
+ 
+@@ -12,7 +13,9 @@ def main(argv=None):
+     commands = parser.add_subparsers(dest="command", required=True)
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+-    commands.add_parser("list", help="print notes in insertion order")
++    list_parser = commands.add_parser("list", help="print notes in insertion order")
++    list_parser.add_argument("--contains", dest="needle", default="",
++                             help="only notes with this case-sensitive substring")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -29,8 +32,8 @@ def main(argv=None):
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
+         else:
+-            for note in notes:
+-                print(note)
++            matches = [note for note in notes if args.needle in note]
++            sys.stdout.write("".join(note + "\n" for note in matches))
+     except (OSError, ValueError) as error:
+         parser.error(str(error))
+     return 0

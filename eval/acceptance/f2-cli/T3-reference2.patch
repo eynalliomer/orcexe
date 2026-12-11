@@ -1,0 +1,36 @@
+diff --git a/cli.py b/cli.py
+index 7719587..84899a2 100644
+--- a/cli.py
++++ b/cli.py
+@@ -2,9 +2,14 @@
+ 
+ import argparse
+ import json
++import sys
+ from pathlib import Path
+ 
+ 
++def report_count(notes, stream=None):
++    (stream or sys.stdout).write("{}\n".format(len(notes)))
++
++
+ def main(argv=None):
+     parser = argparse.ArgumentParser(description="Store and list short notes.")
+     parser.add_argument("--file", type=Path, default=Path("notes.json"),
+@@ -13,6 +18,7 @@ def main(argv=None):
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+     commands.add_parser("list", help="print notes in insertion order")
++    commands.add_parser("count", help="show how many notes are stored")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -28,6 +34,8 @@ def main(argv=None):
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.command == "count":
++            report_count(notes)
+         else:
+             for note in notes:
+                 print(note)

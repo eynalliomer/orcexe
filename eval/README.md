@@ -150,20 +150,24 @@ PYTHONPATH=plugins/orcexe/src python3 eval/acceptance_probe.py --fixture f2-cli 
 Aday, fikstürün geçici kopyasında (orcexe yürütücüleri gibi bağlı bir worktree'de) kendi
 adaptörünün `write` profiliyle çağrılır ve görev için **yalnız test** yazar; uygulamayı yazmaz.
 Ölçülen şey testin kalitesidir. Adayın test dosyaları (`tests/**`, `test_*.py`, `*_test.py`, `*.test.*`)
-üç ağaca ayrı ayrı serilir ve fikstürün kendi test komutu koşar:
+taban, iki referans ve her mutant ağacına ayrı ayrı serilir ve fikstürün kendi test komutu koşar:
 
 - `red_first`: değişmemiş tabanda takım **kırmızı**;
-- `passes_reference`: doğru uygulamada (referans yama) takım **yeşil**;
+- `passes_reference`: farklı yazılmış **iki** doğru uygulamanın (referans yama) ikisinde de takım
+  **yeşil**; `references_passed` hangisinde geçtiğini gösterir. Yalnız birinde yeşil olan test bir
+  uygulamanın rastlantısal ayrıntısını (çıkış kodu 2, mesaj metni, JSON biçimi) sabitlemiştir;
 - `mutants_killed / mutants_total`: makul ama yanlış uygulamalarda (mutant) takım kırmızı.
-  `mutation_score` yalnız takım sağlamsa (kırmızı-önce ve referansta yeşil) yazılır; her yerde
+  `mutation_score` yalnız takım sağlamsa (kırmızı-önce ve iki referansta yeşil) yazılır; her yerde
   kırmızı olan takım her mutantı "öldürür", bu ölçüm sayılmaz.
 
 Test dışı bir dosyaya dokunmak `touched_non_test_files` ile işaretlenir; o dosyalar değerlendirilen
-ağaçlara taşınmaz. Referanslar ve mutantlar `eval/acceptance/<fixture>.json` içinde: referans bir yama,
-her mutant referans ağacına uygulanan küçük `old`/`new` düzenlemeleridir. Her görevin bir de bilinen-iyi
+ağaçlara taşınmaz. Referanslar ve mutantlar `eval/acceptance/<fixture>.json` içinde: referanslar yamadır,
+her mutant birinci referans ağacına uygulanan küçük `old`/`new` düzenlemeleridir. Her görevin bir de bilinen-iyi
 testi vardır (`eval/acceptance/<fixture>/<görev>/good/`); `tests/unit/test_eval_acceptance_probe.py`
 modelsiz olarak her mutantın bu testle öldürülebildiğini, referansın gizli kabulü geçtiğini, zayıf testin
-hiçbir mutantı öldürmediğini ve test dışı düzenlemenin işaretlendiğini denetler. İlk tur: f2-cli
-T1/T3/T4/T5, görev başına 4 mutant. Sonuç `eval/results/acceptance-YYYY-MM-DD.jsonl`; koşudan sonra
+hiçbir mutantı öldürmediğini ve test dışı düzenlemenin işaretlendiğini denetler. f2-cli
+T1/T3/T4/T5, görev başına 8 mutant (2. tur: satır sonu, yalnız hata yolunda çıkış kodu, sınırda
+bir-eksik, boş/Unicode girdi, stdout'a giden hata, `--file`'ı yok sayma). Gizli kabul testleri bu
+mutantların 25/32'sini öldürür. Sonuç `eval/results/acceptance-YYYY-MM-DD.jsonl`; koşudan sonra
 Codex güven kayıtları run_eval'deki gibi silinir. Sınırlar: Claude'un `write` profilinde Bash yok, testini
 koşamaz (Codex koşabilir); mutantlar elle yazılmıştır ve "yanlış uygulama" uzayının küçük bir örneğidir.

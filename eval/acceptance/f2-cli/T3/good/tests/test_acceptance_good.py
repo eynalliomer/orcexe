@@ -30,10 +30,10 @@ class CountTests(unittest.TestCase):
 
     def test_counts_duplicates_respects_file_and_never_writes(self):
         other = self.directory / "other.json"
-        other.write_text(json.dumps(["a", "a", "b"]), encoding="utf-8")
+        other.write_text(json.dumps(["a", "a", "", "  ", "b"]), encoding="utf-8")
         before = other.read_bytes()
         result = self.run_cli("--file", str(other), "count")
-        self.assertEqual((result.returncode, result.stdout), (0, "3\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "5\n"), result.stderr)
         self.assertEqual(other.read_bytes(), before)
         self.assertFalse((self.directory / "notes.json").exists())
 

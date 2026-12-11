@@ -38,6 +38,8 @@ class RemoveTests(unittest.TestCase):
                 result = self.run_cli("remove", "--", position)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("Traceback", result.stderr)
+                self.assertTrue(result.stderr.strip(), "the reason belongs on stderr")
+                self.assertEqual(result.stdout, "")
                 self.assertEqual(self.data.read_bytes(), before)
 
 

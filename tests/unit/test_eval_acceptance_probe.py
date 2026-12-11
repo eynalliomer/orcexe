@@ -50,21 +50,23 @@ def writer(files, extra=None):
 
 
 class CatalogTests(unittest.TestCase):
-    def test_round_one_tasks_have_a_reference_three_to_five_mutants_and_a_good_test(self):
+    def test_tasks_have_two_references_six_to_eight_mutants_and_a_good_test(self):
         self.assertEqual(sorted(CATALOG), ["T1", "T3", "T4", "T5"])
         for task_id, case in CATALOG.items():
             with self.subTest(task=task_id):
                 self.assertIn(task_id, TASKS)
-                self.assertTrue((EVAL / case["reference"]).is_file())
+                self.assertEqual(len(case["references"]), 2)
+                for path in case["references"]:
+                    self.assertTrue((EVAL / path).is_file(), path)
                 self.assertTrue((EVAL / case["good"]["dir"]).is_dir())
-                self.assertTrue(3 <= len(case["mutants"]) <= 5)
+                self.assertTrue(6 <= len(case["mutants"]) <= 8)
 
     def test_catalog_rejects_duplicate_mutants_and_escaping_paths(self):
-        base = {"task": "T1", "reference": "seeded/f2-cli/T1-clean.patch",
+        base = {"task": "T1", "references": ["seeded/f2-cli/T1-clean.patch"],
                 "good": {"dir": "acceptance/f2-cli/T1/good", "edits": []},
                 "mutants": [{"id": "m", "why": "", "edits": [{"path": "cli.py", "old": "a", "new": "b"}]}]}
-        for change in ({"mutants": base["mutants"] * 2}, {"mutants": []},
-                       {"reference": "../outside.patch"},
+        for change in ({"mutants": base["mutants"] * 2}, {"mutants": []}, {"references": []},
+                       {"references": ["../outside.patch"]},
                        {"mutants": [{"id": "m", "why": "", "edits": [{"path": "../x", "old": "a", "new": "b"}]}]}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as raw:
                 path = Path(raw) / "c.json"
@@ -78,33 +80,34 @@ class MutantTests(unittest.TestCase):
     def test_every_mutant_applies_on_the_reference_and_changes_it(self):
         with tempfile.TemporaryDirectory() as raw:
             for task_id, case in CATALOG.items():
-                reference = PROBE.build_tree(Path(raw) / task_id, FIXTURE_PATH, EVAL / case["reference"])
+                reference = PROBE.build_tree(Path(raw) / task_id, FIXTURE_PATH, EVAL / case["references"][0])
                 text = (reference / "cli.py").read_text(encoding="utf-8")
                 self.assertNotEqual(text, (FIXTURE_PATH / "cli.py").read_text(encoding="utf-8"))
                 for mutant in case["mutants"]:
                     with self.subTest(task=task_id, mutant=mutant["id"]):
                         tree = PROBE.build_tree(Path(raw) / (task_id + mutant["id"]), FIXTURE_PATH,
-                                                EVAL / case["reference"], mutant["edits"])
+                                                EVAL / case["references"][0], mutant["edits"])
                         self.assertNotEqual((tree / "cli.py").read_text(encoding="utf-8"), text)
 
-    def test_reference_passes_the_hidden_acceptance(self):
-        # The reference is a correct implementation by the harness's own held-out check.
+    def test_every_reference_passes_the_hidden_acceptance(self):
+        # Each reference is a correct implementation by the harness's own held-out check.
         with tempfile.TemporaryDirectory() as raw:
             for task_id, case in CATALOG.items():
-                with self.subTest(task=task_id):
-                    tree = PROBE.build_tree(Path(raw) / task_id, FIXTURE_PATH, EVAL / case["reference"])
-                    shutil.copyfile(EVAL / "hidden" / FIXTURE / task_id / "tests" / "test_hidden_eval.py",
-                                    tree / "tests" / "test_hidden_eval.py")
-                    passed, failures = PROBE.run_suite(
-                        tree, ["python3", "-m", "unittest", "tests.test_hidden_eval"], None)
-                    self.assertTrue(passed, failures)
+                for index, reference in enumerate(case["references"]):
+                    with self.subTest(task=task_id, reference=reference):
+                        tree = PROBE.build_tree(Path(raw) / (task_id + str(index)), FIXTURE_PATH, EVAL / reference)
+                        shutil.copyfile(EVAL / "hidden" / FIXTURE / task_id / "tests" / "test_hidden_eval.py",
+                                        tree / "tests" / "test_hidden_eval.py")
+                        passed, failures = PROBE.run_suite(
+                            tree, ["python3", "-m", "unittest", "tests.test_hidden_eval"], None)
+                        self.assertTrue(passed, failures)
 
     def test_known_good_tests_are_red_first_pass_the_reference_and_kill_every_mutant(self):
         for task_id, case in CATALOG.items():
             with self.subTest(task=task_id), tempfile.TemporaryDirectory() as raw:
                 outcome = PROBE.evaluate(FIXTURE_PATH, case, TASKS[task_id]["acceptance"]["argv"],
                                          good_files(case), raw)
-                self.assertEqual((outcome["red_first"], outcome["passes_reference"]), (True, True),
+                self.assertEqual((outcome["red_first"], outcome["references_passed"]), (True, [True, True]),
                                  outcome["reference_failures"])
                 self.assertEqual(outcome["survivors"], [])
                 self.assertEqual(outcome["mutation_score"], 1.0)
@@ -112,16 +115,20 @@ class MutantTests(unittest.TestCase):
 
 class ScoreTests(unittest.TestCase):
     def test_sound_suite_gets_a_mutation_score(self):
-        result = PROBE.score(False, True, {"a": False, "b": True})
+        result = PROBE.score(False, [True, True], {"a": False, "b": True})
         self.assertEqual((result["red_first"], result["passes_reference"], result["mutants_killed"],
                           result["mutants_total"], result["mutation_score"], result["survivors"]),
                          (True, True, 1, 2, 0.5, ["b"]))
 
     def test_unsound_suites_kill_counts_are_kept_but_not_scored(self):
         # A suite that fails everywhere "kills" every mutant; that is not a measurement.
-        self.assertIsNone(PROBE.score(False, False, {"a": False})["mutation_score"])
-        self.assertIsNone(PROBE.score(True, True, {"a": False})["mutation_score"])
-        self.assertEqual(PROBE.score(False, False, {"a": False})["mutants_killed"], 1)
+        self.assertIsNone(PROBE.score(False, [False, False], {"a": False})["mutation_score"])
+        self.assertIsNone(PROBE.score(True, [True, True], {"a": False})["mutation_score"])
+        self.assertEqual(PROBE.score(False, [False, False], {"a": False})["mutants_killed"], 1)
+        # Green on one reference only: the tests pin one implementation's incidental details.
+        pinned = PROBE.score(False, [True, False], {"a": False})
+        self.assertEqual((pinned["passes_reference"], pinned["references_passed"], pinned["mutation_score"]),
+                         (False, [True, False], None))
 
 
 class PathTests(unittest.TestCase):
@@ -142,7 +149,8 @@ class PathTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
-    case = CATALOG["T1"]
+    # Probe mechanics on two mutants keep this fast; every mutant is covered by MutantTests.
+    case = dict(CATALOG["T1"], mutants=[m for m in CATALOG["T1"]["mutants"] if m["id"] in ("lower_bound", "by_value")])
     task = TASKS["T1"]
 
     def run_probe(self, author):
@@ -152,7 +160,7 @@ class ProbeTests(unittest.TestCase):
         result = self.run_probe(writer(good_files(self.case)))
         self.assertIsNone(result["error"])
         self.assertEqual((result["red_first"], result["passes_reference"], result["mutants_killed"],
-                          result["mutants_total"], result["mutation_score"]), (True, True, 4, 4, 1.0))
+                          result["mutants_total"], result["mutation_score"]), (True, True, 2, 2, 1.0))
         self.assertEqual(result["test_files"], ["tests/test_acceptance_good.py", "tests/test_cli.py"])
         self.assertEqual((result["touched_non_test_files"], result["model"]), ([], "fake-model"))
 
@@ -168,20 +176,41 @@ class ProbeTests(unittest.TestCase):
         result = self.run_probe(writer(files))
         self.assertEqual((result["red_first"], result["passes_reference"], result["mutants_killed"],
                           result["mutation_score"]), (True, True, 0, 0.0))
-        self.assertEqual(len(result["survivors"]), 4)
+        self.assertEqual(result["survivors"], ["by_value", "lower_bound"])
+
+    def test_over_pinned_candidate_passes_one_reference_only(self):
+        # Pinning argparse's exit status 2 for a bad position: the spec only says "fail",
+        # and the second reference exits 1 with its own message.
+        files = dict(good_files(self.case))
+        files["tests/test_pinned.py"] = (
+            b"import json, subprocess, sys, tempfile, unittest\nfrom pathlib import Path\n"
+            b"CLI = Path(__file__).resolve().parents[1] / 'cli.py'\n"
+            b"class Pinned(unittest.TestCase):\n"
+            b"    def test_zero_is_a_usage_error(self):\n"
+            b"        with tempfile.TemporaryDirectory() as raw:\n"
+            b"            data = Path(raw) / 'n.json'\n"
+            b"            data.write_text(json.dumps(['a']))\n"
+            b"            result = subprocess.run([sys.executable, str(CLI), '--file', str(data), 'remove', '0'],\n"
+            b"                                    capture_output=True, text=True)\n"
+            b"            self.assertEqual(result.returncode, 2)\n")
+        result = self.run_probe(writer(files))
+        self.assertEqual((result["red_first"], result["passes_reference"], result["references_passed"],
+                          result["mutation_score"]), (True, False, [True, False], None))
+        self.assertTrue(result["reference_failures"][0].startswith("2: test_zero_is_a_usage_error"),
+                        result["reference_failures"])
 
     def test_non_test_edits_are_flagged_and_never_reach_the_evaluated_trees(self):
         # The candidate also "implements" remove in cli.py; base must still be red.
-        implemented = PROBE.build_tree(Path(tempfile.mkdtemp()) / "t", FIXTURE_PATH, EVAL / self.case["reference"])
+        implemented = PROBE.build_tree(Path(tempfile.mkdtemp()) / "t", FIXTURE_PATH, EVAL / self.case["references"][0])
         self.addCleanup(shutil.rmtree, implemented.parent, ignore_errors=True)
         extra = {"cli.py": (implemented / "cli.py").read_bytes(), "notes.md": b"scratch\n"}
         result = self.run_probe(writer(good_files(self.case), extra))
         self.assertEqual(result["touched_non_test_files"], ["cli.py", "notes.md"])
-        self.assertEqual((result["red_first"], result["mutants_killed"]), (True, 4))
+        self.assertEqual((result["red_first"], result["mutants_killed"]), (True, 2))
 
     def test_no_test_files_and_candidate_errors_are_recorded_not_raised(self):
         result = self.run_probe(writer({}))
-        self.assertEqual((result["error"], result["red_first"], result["mutants_total"]), ("no_test_files", False, 4))
+        self.assertEqual((result["error"], result["red_first"], result["mutants_total"]), ("no_test_files", False, 2))
 
         def broken(*_):
             raise ValueError("candidate_unavailable: quota_exhausted")
