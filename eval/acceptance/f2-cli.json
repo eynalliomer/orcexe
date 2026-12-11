@@ -6,8 +6,10 @@
    "task": "T1",
    "references": [
     "seeded/f2-cli/T1-clean.patch",
-    "acceptance/f2-cli/T1-reference2.patch"
+    "acceptance/f2-cli/T1-reference2.patch",
+    "acceptance/f2-cli/T1-reference3.patch"
    ],
+   "spec_open": "invalid position: exit 3 (reference 1 exits 2, reference 2 exits 1), one stderr line without 'usage:'/'error:', different wording",
    "good": {
     "dir": "acceptance/f2-cli/T1/good",
     "edits": [
@@ -126,8 +128,10 @@
    "task": "T3",
    "references": [
     "acceptance/f2-cli/T3-reference.patch",
-    "acceptance/f2-cli/T3-reference2.patch"
+    "acceptance/f2-cli/T3-reference2.patch",
+    "acceptance/f2-cli/T3-reference3.patch"
    ],
+   "spec_open": "a zero-byte or blank file counts as 0 (references 1-2 reject it as invalid JSON); different message after 'error:' for invalid data",
    "good": {
     "dir": "acceptance/f2-cli/T3/good",
     "edits": [
@@ -236,8 +240,10 @@
    "task": "T4",
    "references": [
     "acceptance/f2-cli/T4-reference.patch",
-    "acceptance/f2-cli/T4-reference2.patch"
+    "acceptance/f2-cli/T4-reference2.patch",
+    "acceptance/f2-cli/T4-reference3.patch"
    ],
+   "spec_open": "compact JSON without a trailing newline (reference 1 compact with newline, reference 2 indented ASCII escapes); different message after 'error:' for invalid data",
    "good": {
     "dir": "acceptance/f2-cli/T4/good",
     "edits": []
@@ -338,8 +344,10 @@
    "task": "T5",
    "references": [
     "acceptance/f2-cli/T5-reference.patch",
-    "acceptance/f2-cli/T5-reference2.patch"
+    "acceptance/f2-cli/T5-reference2.patch",
+    "acceptance/f2-cli/T5-reference3.patch"
    ],
+   "spec_open": "different message after 'error:' for invalid data and different help text; the spec leaves little else open",
    "good": {
     "dir": "acceptance/f2-cli/T5/good",
     "edits": []

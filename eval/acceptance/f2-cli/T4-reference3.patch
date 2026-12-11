@@ -1,0 +1,41 @@
+diff --git a/cli.py b/cli.py
+index 7719587..6bff0d4 100644
+--- a/cli.py
++++ b/cli.py
+@@ -2,6 +2,7 @@
+ 
+ import argparse
+ import json
++import sys
+ from pathlib import Path
+ 
+ 
+@@ -12,7 +13,9 @@ def main(argv=None):
+     commands = parser.add_subparsers(dest="command", required=True)
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+-    commands.add_parser("list", help="print notes in insertion order")
++    show = commands.add_parser("list", help="print notes in insertion order")
++    show.add_argument("--json", dest="machine", action="store_true",
++                      help="one JSON array instead of one note per line")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -22,12 +25,16 @@ def main(argv=None):
+             notes = []
+         if not isinstance(notes, list) or any(
+                 not isinstance(note, str) for note in notes):
+-            raise ValueError("data must be a JSON array of strings")
++            raise ValueError("cannot list {} as JSON: not an array of strings".format(args.file)
++                             if getattr(args, "machine", False) else
++                             "data must be a JSON array of strings")
+         if args.command == "add":
+             notes.append(args.text)
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.machine:
++            sys.stdout.write(json.dumps(list(notes), ensure_ascii=False, separators=(",", ":")))
+         else:
+             for note in notes:
+                 print(note)

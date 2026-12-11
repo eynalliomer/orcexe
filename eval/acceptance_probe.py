@@ -5,10 +5,13 @@ executors do) and a brief that asks for test files only. Its test files are then
 laid over three kinds of tree and the fixture's own test command runs:
 
     base       the untouched fixture             the suite must FAIL (red first)
-    references two differently written correct    the suite must PASS on both
-               implementations                   (a test that fails only one is over-pinned)
+    references three differently written correct  the suite must PASS on all
+               implementations                   (they differ only where the spec is silent)
     mutants    plausible wrong implementations   each should FAIL (killed)
 
+A test that fails on any reference rejects behaviour the spec allows: it is listed in
+`overpinned` (it pins exit code 2, a message, a JSON layout...; or it is simply wrong
+when it fails on every reference, see reference_failures).
 Only test files are carried over; any other file the candidate touched is listed
 in touched_non_test_files and otherwise ignored. Mutants live in
 eval/acceptance/<fixture>.json as edits on the first reference tree; each catalog
@@ -48,7 +51,7 @@ ADAPTERS = {"codex": CodexAdapter, "claude-code": ClaudeCodeAdapter, "cursor": C
 SUITE_TIMEOUT_S = 120
 FIELDS = ("fixture", "task", "candidate", "model", "effort", "repeat", "status",
           "red_first", "passes_reference", "references_passed", "mutants_killed", "mutants_total",
-          "mutation_score", "survivors", "reference_failures", "test_files",
+          "mutation_score", "survivors", "reference_failures", "overpinned", "test_files",
           "touched_non_test_files", "warnings", "duration_s", "error")
 _IGNORED = re.compile(r"(^|/)__pycache__/|\.py[cod]$|(^|/)\.DS_Store$")
 _FAILED_TEST = re.compile(r"^(?:FAIL|ERROR): (\S+)(?: \(([^)]+)\))?", re.M)
@@ -145,7 +148,7 @@ def run_suite(tree, argv, env):
         return False, ["timeout"]
     failures = [name + (" (" + where + ")" if where else "")
                 for name, where in _FAILED_TEST.findall(completed.stdout + completed.stderr)]
-    return completed.returncode == 0, list(dict.fromkeys(failures))[:10]  # subtests repeat ids
+    return completed.returncode == 0, list(dict.fromkeys(failures))  # subtests repeat ids
 
 
 def score(base_passed, references_passed, mutant_passed):
@@ -159,6 +162,17 @@ def score(base_passed, references_passed, mutant_passed):
                 mutants_killed=killed, mutants_total=len(mutant_passed),
                 mutation_score=round(killed / len(mutant_passed), 4) if sound and mutant_passed else None,
                 survivors=sorted(name for name, passed in mutant_passed.items() if passed))
+
+
+def overpinned_tests(checks):
+    """Test ids that fail on at least one reference, from [(passed, failing ids)] per reference.
+    Every reference is a correct implementation, so each such test rejects behaviour the
+    spec allows. A failing suite without a parsable test id counts as "(suite)"."""
+    names = set()
+    for passed, failing in checks:
+        if not passed:
+            names.update(failing or ["(suite)"])
+    return sorted(names)
 
 
 def evaluate(fixture_path, case, argv, files, scratch, env=None):
@@ -185,7 +199,8 @@ def evaluate(fixture_path, case, argv, files, scratch, env=None):
     result = score(base_passed, [passed for passed, _ in checks], mutants)
     # Failing test ids per failing reference, e.g. "2: test_x (tests.test_cli.CliTests...)".
     result["reference_failures"] = [str(index + 1) + ": " + name for index, (passed, names)
-                                    in enumerate(checks) if not passed for name in names][:10]
+                                    in enumerate(checks) if not passed for name in names][:20]
+    result["overpinned"] = overpinned_tests(checks)
     return result
 
 
@@ -329,9 +344,10 @@ def main(argv=None):
                 with (args.out / name).open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(result, allow_nan=False, ensure_ascii=False) + "\n")
                 failed = failed or result["error"] is not None
-                print("{} {} r{}: red_first={} references={} killed={}/{} non_test={} error={}".format(
+                print("{} {} r{}: red_first={} references={} killed={}/{} overpinned={} non_test={} "
+                      "error={}".format(
                     task["id"], candidate, repeat, result["red_first"], result["references_passed"],
-                    result["mutants_killed"], result["mutants_total"],
+                    result["mutants_killed"], result["mutants_total"], len(result["overpinned"] or []),
                     result["touched_non_test_files"], result["error"]), flush=True)
     return int(failed)
 

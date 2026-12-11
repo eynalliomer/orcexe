@@ -1,0 +1,36 @@
+diff --git a/cli.py b/cli.py
+index 7719587..5d1bfcc 100644
+--- a/cli.py
++++ b/cli.py
+@@ -12,7 +12,9 @@ def main(argv=None):
+     commands = parser.add_subparsers(dest="command", required=True)
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+-    commands.add_parser("list", help="print notes in insertion order")
++    show = commands.add_parser("list", help="print notes in insertion order")
++    show.add_argument("--contains", dest="part", metavar="TEXT",
++                      help="keep notes in which TEXT occurs (exact case)")
+     args = parser.parse_args(argv)
+ 
+     try:
+@@ -22,7 +24,9 @@ def main(argv=None):
+             notes = []
+         if not isinstance(notes, list) or any(
+                 not isinstance(note, str) for note in notes):
+-            raise ValueError("data must be a JSON array of strings")
++            raise ValueError("cannot filter {}: not an array of strings".format(args.file)
++                             if getattr(args, "part", None) is not None else
++                             "data must be a JSON array of strings")
+         if args.command == "add":
+             notes.append(args.text)
+             args.file.write_text(
+@@ -30,7 +34,8 @@ def main(argv=None):
+                 encoding="utf-8")
+         else:
+             for note in notes:
+-                print(note)
++                if args.part is None or note.find(args.part) >= 0:
++                    print(note)
+     except (OSError, ValueError) as error:
+         parser.error(str(error))
+     return 0

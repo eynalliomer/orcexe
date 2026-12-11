@@ -1,0 +1,37 @@
+diff --git a/cli.py b/cli.py
+index 7719587..0ccb093 100644
+--- a/cli.py
++++ b/cli.py
+@@ -13,21 +13,29 @@ def main(argv=None):
+     add = commands.add_parser("add", help="append a note")
+     add.add_argument("text", help="note text")
+     commands.add_parser("list", help="print notes in insertion order")
++    commands.add_parser("count", help="how many notes the file holds")
+     args = parser.parse_args(argv)
+ 
+     try:
+         try:
+-            notes = json.loads(args.file.read_text(encoding="utf-8"))
++            raw = args.file.read_text(encoding="utf-8")
+         except FileNotFoundError:
+-            notes = []
++            raw = "[]"
++        if args.command == "count" and not raw.strip():
++            raw = "[]"  # a blank file holds no notes either
++        notes = json.loads(raw)
+         if not isinstance(notes, list) or any(
+                 not isinstance(note, str) for note in notes):
+-            raise ValueError("data must be a JSON array of strings")
++            raise ValueError("data must be a JSON array of strings"
++                             if args.command != "count" else
++                             "{}: expected a list of note strings".format(args.file))
+         if args.command == "add":
+             notes.append(args.text)
+             args.file.write_text(
+                 json.dumps(notes, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
++        elif args.command == "count":
++            print("%d" % sum(1 for _ in notes))
+         else:
+             for note in notes:
+                 print(note)
