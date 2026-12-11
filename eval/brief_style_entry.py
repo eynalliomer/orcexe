@@ -1,10 +1,12 @@
 """Evaluation only (decision 111, H8): run `orcexe map|plan|answer` with a brief style.
 
-    python3 eval/brief_style_entry.py neutral|family <orcexe arguments>
+    python3 eval/brief_style_entry.py neutral|neutral_cmd|family <orcexe arguments>
 
 `neutral` is orcexe's own executor brief (task.build_brief). `family` keeps every
 piece of it (contract, notes and feedback blocks, every rule) and only adds and
-reorders guidance for the executor's model family. The renderer is set in this
+reorders guidance for the executor's model family. `neutral_cmd` is the neutral
+brief plus only the family's sentence naming the gate's test command, at the
+same place the family layout puts it, so layout and information separate. The renderer is set in this
 process with task.set_evaluation_brief_renderer. There is deliberately no
 environment variable or flag: a target repository can set environment variables
 for the host that runs orcexe (.claude/settings.json env, .envrc).
@@ -23,7 +25,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "orcexe" / "src"))
 from orcexe import cli, task  # noqa: E402
 
 
-STYLES = ("neutral", "family")
+STYLES = ("neutral", "neutral_cmd", "family")
 COMMANDS = ("map", "plan", "answer")
 # Family by executor tool. Cursor gets its own label so results stay separable,
 # but renders with the OpenAI layout: ASSUMPTION (no Cursor-specific prompting
@@ -60,6 +62,23 @@ def _data_and_rules(parts):
             + "\n# Rules\n" + "".join(rule + "\n" for rule in parts["rules"]))
 
 
+def _run(check):
+    return "`" + check + "`" if check else "the project's tests"
+
+
+OPENAI_REPORT = "Report the command and its result. End with the ORCEXE_EXIT line."
+
+
+def _openai_check(check):
+    return "Run " + _run(check) + ". Fix until it passes."
+
+
+def _anthropic_finish(check):
+    return ("\n# Before you finish\nRun " + _run(check) + " and keep going until it passes. "
+            "Quote the command and its result in your final message, then end with the "
+            "ORCEXE_EXIT line.\n")
+
+
 def render_openai(parts, contract, commands):
     """Terse numbered steps; explicit files and the exact test command up front.
 
@@ -71,13 +90,11 @@ def render_openai(parts, contract, commands):
     commands and results". Terseness itself: ASSUMPTION (not stated there).
     """
     goal, done, allow, check = _facts(contract, commands)
-    run = "`" + check + "`" if check else "the project's tests"
     steps = ["1. Edit only: " + (", ".join("`" + item + "`" for item in allow) or "files.allow") + ".",
              "2. Implement: " + goal,
              "3. Cover each done criterion with a test:"]
     steps += ["   - " + item for item in done]
-    steps += ["4. Run " + run + ". Fix until it passes.",
-              "5. Report the command and its result. End with the ORCEXE_EXIT line."]
+    steps += ["4. " + _openai_check(check), "5. " + OPENAI_REPORT]
     return "# Task\n" + "\n".join(steps) + "\n\n" + _data_and_rules(parts)
 
 
@@ -96,7 +113,6 @@ def render_anthropic(parts, contract, commands):
       the exact test command, "keep going until they pass", ask for evidence.
     """
     goal, done, allow, check = _facts(contract, commands)
-    run = "`" + check + "`" if check else "the project's tests"
     lines = ["# Goal", goal, "",
              "Why it matters: an automatic gate runs the project's tests and checks each done "
              "criterion below; work that only looks finished is rejected and costs another attempt.",
@@ -105,17 +121,37 @@ def render_anthropic(parts, contract, commands):
     lines += ["", "Constraints: change only " +
               (", ".join("`" + item + "`" for item in allow) or "files.allow") +
               "; the rules below always apply.", ""]
-    finish = ("\n# Before you finish\nRun " + run + " and keep going until it passes. "
-              "Quote the command and its result in your final message, then end with the "
-              "ORCEXE_EXIT line.\n")
-    return "\n".join(lines) + "\n# Approved task\n" + _data_and_rules(parts) + finish
+    return "\n".join(lines) + "\n# Approved task\n" + _data_and_rules(parts) + _anthropic_finish(check)
 
 
 RENDERERS = {"openai": render_openai, "cursor": render_openai, "anthropic": render_anthropic}
 
 
+def neutral_brief(parts):
+    return "# Approved task\n" + _data_and_rules(parts)
+
+
+def neutral_cmd_renderer(parts, contract, selection, commands):
+    """The neutral brief plus only the family's check sentence, in the family's place."""
+    family = family_of(selection.get("tool"))
+    check = _facts(contract, commands)[3]
+    if family == "anthropic":
+        return neutral_brief(parts) + _anthropic_finish(check)
+    return "# Check\n" + _openai_check(check) + " " + OPENAI_REPORT + "\n\n" + neutral_brief(parts)
+
+
 def family_renderer(parts, contract, selection, commands):
     return RENDERERS[family_of(selection.get("tool"))](parts, contract, commands)
+
+
+def classify_brief(text):
+    """Which style produced a brief text, from its layout markers (None if unknown)."""
+    head = text.split("\n", 1)[0] + "\n"
+    if head in ("# Goal\n", "# Task\n"):
+        return "family"
+    if head == "# Check\n" or (head == "# Approved task\n" and "\n# Before you finish\n" in text):
+        return "neutral_cmd"
+    return "neutral" if head == "# Approved task\n" else None
 
 
 def validate_family_brief(text, parts):
@@ -133,9 +169,11 @@ def validate_family_brief(text, parts):
 
 def main(argv):
     if len(argv) < 2 or argv[0] not in STYLES or argv[1] not in COMMANDS:
-        print("usage: brief_style_entry.py neutral|family map|plan|answer [options]", file=sys.stderr)
+        print("usage: brief_style_entry.py neutral|neutral_cmd|family map|plan|answer [options]",
+              file=sys.stderr)
         return 2
-    task.set_evaluation_brief_renderer(family_renderer if argv[0] == "family" else None)
+    task.set_evaluation_brief_renderer({"family": family_renderer, "neutral_cmd": neutral_cmd_renderer}
+                                       .get(argv[0]))
     return cli.main(argv[1:])
 
 

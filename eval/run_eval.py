@@ -354,8 +354,10 @@ def prune_codex_trust(directory, config=None):
     return removed
 
 
-def run_acceptance(repo, task, env, reference):
-    """Check a checkout without a shell, using the pristine research reference."""
+def run_acceptance(repo, task, env, reference, report=None):
+    """Check a checkout without a shell, using the pristine research reference.
+
+    report, when a dict, receives the command's output tail (H8 diagnosis)."""
     acceptance = task["acceptance"]
     if "argv" in acceptance:
         command = []
@@ -369,6 +371,8 @@ def run_acceptance(repo, task, env, reference):
                 command.append(argument)
         completed = subprocess.run(command, cwd=repo, env=env, shell=False,
                                    capture_output=True, text=True, timeout=TIMEOUT_S)
+        if isinstance(report, dict):
+            report["output"] = ((completed.stdout or "") + (completed.stderr or ""))[-4000:]
         return completed.returncode == 0
     comparison = acceptance["compare_answers"]
     if not (repo / comparison["output"]).is_file():
@@ -421,8 +425,10 @@ def run_once(args):
             if not checkout.is_dir() or directory.resolve() not in checkout.parents:
                 raise ValueError("executor worktree must be inside the temporary directory")
             copy_hidden(checkout, args.fixture, args.task, getattr(args, "hidden", []))
+            report = getattr(args, "acceptance_report", None)
             result["accepted"] = run_acceptance(
-                checkout, args.task_spec, env, args.reference)
+                checkout, args.task_spec, env, args.reference,
+                **({"report": report} if report is not None else {}))
     except Exception as exc:
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
         stderr = getattr(exc, "stderr", None)
