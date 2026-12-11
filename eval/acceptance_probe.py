@@ -145,7 +145,7 @@ def run_suite(tree, argv, env):
         return False, ["timeout"]
     failures = [name + (" (" + where + ")" if where else "")
                 for name, where in _FAILED_TEST.findall(completed.stdout + completed.stderr)]
-    return completed.returncode == 0, failures[:10]
+    return completed.returncode == 0, list(dict.fromkeys(failures))[:10]  # subtests repeat ids
 
 
 def score(base_passed, references_passed, mutant_passed):
@@ -228,8 +228,14 @@ def adapter_author(tool, model, effort, timeout_s):
     return author
 
 
-def probe(fixture, task, case, candidate, author, repeat=1):
-    """One (task, candidate, repeat) measurement; never raises."""
+def keep_files(destination, files):
+    """Save the candidate's test files for later reading (deleted files are skipped)."""
+    overlay(destination, {path: data for path, data in files.items() if data is not None})
+
+
+def probe(fixture, task, case, candidate, author, repeat=1, keep=None):
+    """One (task, candidate, repeat) measurement; never raises. With keep, the
+    candidate's test files are copied there for inspection."""
     result = dict.fromkeys(FIELDS)
     result.update(fixture=fixture, task=task["id"], candidate=candidate, repeat=repeat)
     started = time.monotonic()
@@ -257,6 +263,8 @@ def probe(fixture, task, case, candidate, author, repeat=1):
                           status=meta.get("status"), warnings=meta.get("warnings"))
             files, others = harvest(work, changed_paths(work, env))
             result.update(test_files=sorted(files), touched_non_test_files=others)
+            if keep is not None:
+                keep_files(keep, files)
             if not files:
                 result.update(red_first=False, passes_reference=None, mutants_killed=0,
                               mutants_total=len(case["mutants"]), error="no_test_files")
@@ -307,14 +315,17 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
-    name = "acceptance-" + datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    name = "acceptance-" + stamp + ".jsonl"
     failed = False
     for task, case in args.cases:
         for candidate in args.candidate:
             tool, _, model = candidate.partition("/")
             for repeat in range(1, args.repeat + 1):
+                keep = args.out / "acceptance-tests" / stamp / "{}-{}-{}-r{}-{}".format(
+                    task["id"], tool, model, repeat, datetime.now(timezone.utc).strftime("%H%M%S"))
                 result = probe(args.fixture, task, case, candidate,
-                               adapter_author(tool, model, args.effort, args.timeout), repeat)
+                               adapter_author(tool, model, args.effort, args.timeout), repeat, keep)
                 with (args.out / name).open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(result, allow_nan=False, ensure_ascii=False) + "\n")
                 failed = failed or result["error"] is not None

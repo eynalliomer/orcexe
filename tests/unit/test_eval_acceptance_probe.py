@@ -139,6 +139,11 @@ class PathTests(unittest.TestCase):
         for path in ("cli.py", "README.md", "src/items.ts", "notes.json", "contest.py"):
             self.assertFalse(PROBE.is_test_path(path), path)
 
+    def test_keep_saves_written_test_files_only(self):
+        with tempfile.TemporaryDirectory() as raw:
+            PROBE.keep_files(Path(raw) / "k", {"tests/test_a.py": b"x", "tests/test_gone.py": None})
+            self.assertEqual(sorted(p.name for p in (Path(raw) / "k" / "tests").iterdir()), ["test_a.py"])
+
     def test_harvest_keeps_deletions_and_separates_other_files(self):
         with tempfile.TemporaryDirectory() as raw:
             (Path(raw) / "tests").mkdir()
