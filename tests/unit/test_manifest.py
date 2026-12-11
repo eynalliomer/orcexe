@@ -312,7 +312,42 @@ class ManifestTests(unittest.TestCase):
         for tool, family in (("claude-code", "anthropic"), ("cursor", "cursor")):
             data = load_path(CODEX)
             data.update(tool=tool, family=family)
+            # The Codex manager profile has its own rules (test_codex_manager_rules).
+            del data["exec"]["profiles"]["manager"]
+            del data["evidence"]["exec.profiles.manager"]
             self.assert_invalid(data, "exec.profiles.review", exact=tool != "claude-code")
+
+    def test_codex_manager_rules(self):
+        # The Codex manager reuses the measured review sandbox (-s read-only); the
+        # same overrides must not defeat it (decision 037; observed 2026-12-11).
+        argv = load_manifest(CODEX).build_argv("manager", **VALUES)
+        self.assertEqual(argv.count("-s"), 1)
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        mutants = [
+            (("exec", "profiles", "manager", "read_only"), False),
+            (("exec", "profiles", "manager", "extra"), ["-s", "workspace-write"]),
+            (("exec", "profiles", "manager", "extra"), []),
+            (("exec", "profiles", "manager", "extra"), ["-s", "read-only", "-c", "sandbox_mode=workspace-write"]),
+            (("exec", "profiles", "manager", "extra"), ["-s", "read-only", "--sandbox=workspace-write"]),
+            (("exec", "profiles", "manager", "extra"), ["--", "-s", "read-only"]),
+            (("exec", "profiles", "manager", "extra"),
+             ["--permission-mode", "plan", "--restricted", "--safe-mode", "--tools", "Read,Glob,Grep"]),
+        ]
+        for path, value in mutants:
+            with self.subTest(value=value):
+                data = copy.deepcopy(self.raw)
+                at(data, path[:-1])[path[-1]] = value
+                self.assert_invalid(data, "exec.profiles.manager", exact=False)
+        data = copy.deepcopy(self.raw)
+        data["exec"]["argv"].extend(["-c", "sandbox_mode=workspace-write"])
+        self.assert_invalid(data, "exec.argv[13]")
+        with self.assertRaises(ManifestError):
+            load_manifest(CODEX).build_argv("manager", **dict(VALUES, prompt="--"))
+        # Cursor's plan/ask modes are tool policy only: no manager profile is allowed.
+        data = load_path(CODEX)
+        data.update(tool="cursor", family="cursor")
+        data["exec"]["profiles"]["review"] = {"extra": ["--mode", "plan"], "read_only": True}
+        self.assert_invalid(data, "exec.profiles", exact=False)
 
     def test_project_directory_side_effect(self):
         data = load_path(CODEX)
@@ -439,6 +474,15 @@ class ManifestMutationTests(unittest.TestCase):
                 mutant = copy.deepcopy(data)
                 del at(mutant, path)[key]
                 mutated = location(path + (key,))
+                if mutated == "exec.profiles.manager":
+                    # The manager profile is optional; alone, its orphan evidence is rejected,
+                    # and removed together with that evidence the manifest stays valid.
+                    with self.subTest(kind="delete optional", path=mutated):
+                        self.assert_invalid(mutant, "evidence." + mutated)
+                        del mutant["evidence"][mutated]
+                        validate(mutant)
+                    count += 1
+                    continue
                 with self.subTest(kind="delete required", path=mutated):
                     self.assert_invalid(mutant, mutated)
                 count += 1
@@ -456,7 +500,7 @@ class ManifestMutationTests(unittest.TestCase):
         forbidden = [token[:-1] if token.endswith("*") else token for token in forbidden]
         forbidden.append("--dangerously-a-future-flag")
         argv_paths = [("exec", "argv"), ("exec", "profiles", "write", "extra"),
-                      ("exec", "profiles", "review", "extra")]
+                      ("exec", "profiles", "review", "extra"), ("exec", "profiles", "manager", "extra")]
         for token in forbidden + [token.upper() for token in forbidden] + ["Danger-Full-Access"]:
             for value in (token, "--option=" + token, "sandbox_mode=" + token):
                 for path in argv_paths:

@@ -15,7 +15,7 @@ from types import FunctionType
 import unicodedata
 
 from orcexe import exitcodes, globs, fsio, gitutil, history, intake, route, slop, map_update, published
-from orcexe.adapters import ClaudeCodeAdapter, RunRequest, validate_run_result
+from orcexe.adapters import ClaudeCodeAdapter, CodexAdapter, RunRequest, validate_run_result
 from orcexe.adapters.base import safe_write_bytes, safe_write_json, safe_write_text
 from orcexe.gate_lite import _checkout, _ObservationError
 
@@ -512,7 +512,7 @@ def incremental_copy(resolver, root):
 
 
 def manager_run(repo, main, head, resolver, brief, selection, adapters):
-    if selection['tool'] != 'claude-code':
+    if selection['tool'] not in route.manager_tools():
         raise ValueError('manager_tool_not_read_only')
     run_id = 'map-' + secrets.token_hex(8)
     state = Path(os.environ.get('ORCEXE_STATE_DIR') or Path.home() / '.cache' / 'orcexe').resolve()
@@ -723,7 +723,7 @@ def repository_context(path):
 def _map_command(args):
     failure, step = 'internal_error', 'context'
     try:
-        if args.tool and args.tool != 'claude-code':
+        if args.tool and args.tool not in route.MANAGER_TOOLS:
             raise ValueError('manager_tool_not_read_only')
         repo, _, _ = repository_context(args.repo or Path.cwd())
         main = repo
@@ -790,7 +790,12 @@ def _map_command(args):
         for root in (repo, main):
             brief = brief.replace(str(root), '[REDACTED:repository]')
         step = 'manager_route'
+        # Codex manages only under the evaluation variable (route.MANAGER_TOOLS); it is
+        # probed only then, so a default map adds no Codex access check.
+        forced = route.forced_manager()
         adapters = {'claude-code': ClaudeCodeAdapter()}
+        if forced and forced[0] == 'codex':
+            adapters['codex'] = CodexAdapter()
         if no_change:
             selection = dict(tool='claude-code', model=args.model, effort='high')
         elif args.tool and args.model:
@@ -802,7 +807,7 @@ def _map_command(args):
                 selection['model'] = args.model
         if not selection['tool']:
             raise ManagerUnavailable('no_route')
-        if selection['tool'] != 'claude-code':
+        if selection['tool'] not in route.manager_tools():
             raise ValueError('manager_tool_not_read_only')
         failure, step = 'manager_unavailable', 'manager_run'
         if no_change:

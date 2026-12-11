@@ -1041,7 +1041,7 @@ def _plan_command(args):
             adapters = {a.manifest.tool: a for a in (ClaudeCodeAdapter(), CodexAdapter(), CursorAdapter())}
             failure, step = 'internal_error', 'manager_route'
             access, roles = route.gather_access(list(adapters.values())), route.load_roles()
-            selection = route.route('manager', 'any', access, roles, constraints={'tools': ['claude-code']})
+            selection = route.route('manager', 'any', access, roles, constraints={'tools': list(route.manager_tools())})
             if not selection['tool']:
                 raise mapping.ManagerUnavailable('no_route')
             failure, step = 'manager_unavailable: failed', 'manager_run'

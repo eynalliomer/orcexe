@@ -405,6 +405,21 @@ class MappingTests(MappingFixture):
         with mock.patch.dict(os.environ, self.env, clear=True), redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(['map', '--repo', str(self.directory)]), 2)
 
+    def test_codex_manager_runs_read_only_on_the_sanitized_copy_in_evaluation(self):
+        # Decision 037: only under ORCEXE_MANAGER may Codex's -s read-only sandbox run the
+        # manager (it reads the whole disk). The fake asserts the sanitized copy.
+        self.env['ORCEXE_MANAGER'] = 'codex/gpt-6.1-sol'
+        code, output, error = self.invoke(options=[])
+        self.assertEqual((code, error), (0, ''))
+        self.assertEqual(json.loads(output)['manager']['model'], 'gpt-6.1-sol')
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        argv = [c['argv'] for c in calls if 'exec' in c['argv']]
+        self.assertEqual(len(argv), 1)
+        self.assertEqual(argv[0].count('-s'), 1)
+        self.assertEqual(argv[0][argv[0].index('-s') + 1], 'read-only')
+        self.assertNotIn('workspace-write', argv[0])
+        self.assertNotIn(str(self.main), ' '.join(argv[0]))
+
     def test_manager_rejects_command_capable_tools_before_discovery(self):
         with mock.patch.object(intake, 'run_intake') as discovery:
             for tool in ('codex', 'cursor'):

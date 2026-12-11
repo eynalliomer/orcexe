@@ -41,6 +41,14 @@ class ManifestParityTests(GitFixture):
             request = dict(run_id='manager', task='map', tool=manifest.tool, model='fixture',
                            effort='high', profile='manager', workdir=str(self.main),
                            brief_path=str(brief), run_dir=str(self.directory))
+            if name == 'codex':
+                RunRequest(**request)
+                self.assertTrue(manifest.data['exec']['profiles']['manager']['read_only'])
+                argv = manifest.build_argv('manager', prompt='Read only', model='fixture', effort='high',
+                                           workdir=str(self.main), final=str(self.directory / 'final.md'))
+                self.assertEqual(argv[-2:], ['-s', 'read-only'])
+                self.assertEqual(argv.count('-s'), 1)
+                continue
             if name != 'claude':
                 self.assertNotIn('manager', manifest.data['exec']['profiles'])
                 with self.assertRaises(ValueError):

@@ -76,6 +76,32 @@ def forced_executor(environ=os.environ):
     return value
 
 
+# Product managers: Claude's --restricted file tools cannot read outside the
+# disposable copy. Codex's -s read-only sandbox refuses writes and network but reads
+# the whole disk (observed 2026-12-11), so a prompt-injected repository could copy a
+# local secret into the published map. Codex manages only in evaluation on our own
+# fixtures (ORCEXE_MANAGER, decision 037) until a read boundary is measured.
+MANAGER_TOOLS = ("claude-code",)
+EVALUATION_MANAGER_TOOLS = ("claude-code", "codex")
+
+
+def forced_manager(environ=os.environ):
+    # Evaluation only (decision 037, H1/H2): ORCEXE_MANAGER=<tool>/<model> forces
+    # one manager candidate; every routing filter (auth, quota, live model list) stays.
+    if "ORCEXE_MANAGER" not in environ:
+        return None
+    tool, slash, model = environ["ORCEXE_MANAGER"].partition("/")
+    _choice(tool, "ORCEXE_MANAGER", EVALUATION_MANAGER_TOOLS)
+    if not slash or not model or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\[\]=,-]*", model):
+        _fail("ORCEXE_MANAGER", "expected <tool>/<model>")
+    return tool, model
+
+
+def manager_tools(environ=os.environ):
+    """Tools allowed to run a manager now: the product set, or the evaluation set."""
+    return EVALUATION_MANAGER_TOOLS if forced_manager(environ) else MANAGER_TOOLS
+
+
 def _mapping(value, key, required=(), optional=()):
     if not isinstance(value, dict):
         _fail(key, "expected a mapping")
@@ -259,6 +285,11 @@ def route(stage, lane, access, roles, *, constraints=None) -> dict:
     _choice(lane, "lane", _LANES)
     constraints, forced = _constraints(constraints)
     executor = forced_executor() if stage == "executor" else None
+    manager = forced_manager() if stage == "manager" and not forced else None
+    if manager is not None:
+        forced = _Candidate(manager[0], manager[1], "high")
+        if "tools" in constraints and manager[0] not in constraints["tools"]:
+            constraints = dict(constraints, tools=[])
     if executor is not None:
         constraints = dict(constraints, tools=[executor] if "tools" not in constraints
                            or executor in constraints["tools"] else [])
@@ -274,7 +305,8 @@ def route(stage, lane, access, roles, *, constraints=None) -> dict:
         by_tool[item.tool] = item
     result = dict(schema="orcexe.route.v1", stage=stage, lane=lane, tool=None,
                   family=None, model=None, effort=None, confidence="low",
-                  basis=["constraint:env:ORCEXE_EXECUTOR=" + executor] if executor is not None else [],
+                  basis=(["constraint:env:ORCEXE_EXECUTOR=" + executor] if executor is not None else
+                         ["constraint:env:ORCEXE_MANAGER=" + "/".join(manager)] if manager is not None else []),
                   skipped=[], roles_as_of=roles.as_of)
     for index, candidate in enumerate(candidates):
         origin = ("constraint:force" if forced else

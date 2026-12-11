@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Evaluation can force the manager; Codex manages only there.
+
+- The undocumented, evaluation-only `ORCEXE_MANAGER=<tool>/<model>` forces one manager candidate for `map` and `plan` (H1/H2 of the evaluation program); every routing filter still applies. Codex gains a `manager` manifest profile (`-s read-only`, validated like the review sandbox). Its sandbox refused writes and network access but read files outside the disposable copy, unlike Claude's `--restricted` tools, so product managers stay Claude-only: `map --tool codex` is still refused, and Codex manages only under the evaluation variable. Cursor's plan/ask modes were not shown to be enforced and get no manager profile.
+
 ### Slop scan recognises a placeholder constant under a TODO marker.
 
 - A function whose body is only a placeholder constant (`return 0`, `''`, `[]`, `{}`, `false`, a number) and carries a TODO/FIXME "implement" or "stub" marker is now reported as `stub` (`todo_body`) in Python, JavaScript and TypeScript. Without the marker the constant is treated as real code. Found by the new H9 measurement (`eval/slop_probe.py`), which missed this form in both languages.

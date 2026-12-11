@@ -23,6 +23,7 @@ sys.path.insert(0, str(PLUGIN / "src"))
 from orcexe.adapters import CodexAdapter, ClaudeCodeAdapter
 from orcexe.manifest import load_manifest
 from orcexe.miniyaml import load_path
+from orcexe import route as route_module
 from orcexe.route import Access, gather_access, load_roles, route, validate_route
 
 
@@ -437,6 +438,58 @@ class ExecutorEnvironmentTests(unittest.TestCase):
             self.assertEqual((selected["model"], selected["effort"]), ("live-only", "low"))
             self.assertIn("constraint:force", selected["basis"])
             self.assertIn("effort_adjusted:high->low", selected["basis"])
+
+
+class ManagerEnvironmentTests(unittest.TestCase):
+    """ORCEXE_MANAGER=<tool>/<model> (evaluation only, decision 037)."""
+
+    def setUp(self):
+        self.roles = load_roles()
+        self.access = [SEEN, Access("claude-code", "anthropic", True, "ok", None, None, None),
+                       Access("cursor", "cursor", True, "ok", None, None, None)]
+
+    def test_forces_one_candidate_and_names_the_constraint(self):
+        for value, tool, model in (("codex/" + FIRST, "codex", FIRST),
+                                   ("claude-code/claude-sonnet-5-5", "claude-code", "claude-sonnet-5-5")):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": value}):
+                selected = route("manager", "any", self.access, self.roles)
+            self.assertEqual((selected["tool"], selected["model"], selected["effort"]), (tool, model, "high"))
+            self.assertEqual(selected["basis"][:2], ["constraint:env:ORCEXE_MANAGER=" + value, "constraint:force"])
+            validate_route(selected)
+
+    def test_filters_and_caller_tools_still_apply(self):
+        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/not-a-listed-model"}):
+            selected = route("manager", "any", self.access, self.roles)
+        self.assertIsNone(selected["tool"])
+        self.assertEqual(selected["skipped"][0]["reason"], "model_unavailable")
+        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
+            selected = route("manager", "any", self.access, self.roles, constraints={"tools": ["claude-code"]})
+        self.assertIsNone(selected["tool"])
+        self.assertEqual(selected["skipped"][0]["reason"], "tool_not_allowed")
+
+    def test_unmeasured_tools_and_malformed_values_raise(self):
+        for value in ("cursor/composer-2.5", "codex", "codex/", "/gpt-6.1-sol", "codex/ gpt", "CODEX/x"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": value}), \
+                    self.assertRaisesRegex(ValueError, "ORCEXE_MANAGER"):
+                route("manager", "any", self.access, self.roles)
+
+    def test_product_manager_tools_stay_claude_only(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(route_module.manager_tools(), ("claude-code",))
+        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
+            self.assertEqual(route_module.manager_tools(), ("claude-code", "codex"))
+        self.assertEqual([c.tool for c in self.roles.stages["manager"]["any"]], ["claude-code"])
+
+    def test_other_stages_and_explicit_force_ignore_it(self):
+        for stage, lane in (("executor", "fast"), ("evaluator", "any"), ("auditor", "any")):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                expected = route(stage, lane, self.access, self.roles)
+            with self.subTest(stage=stage), mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "unknown"}):
+                self.assertEqual(route(stage, lane, self.access, self.roles), expected)
+        force = {"force": {"tool": "claude-code", "model": "claude-opus-5-5", "effort": "high"}}
+        with mock.patch.dict(os.environ, {"ORCEXE_MANAGER": "codex/" + FIRST}):
+            selected = route("manager", "any", self.access, self.roles, constraints=force)
+        self.assertEqual(selected["tool"], "claude-code")
 
 
 class GatherAccessTests(unittest.TestCase):

@@ -43,6 +43,10 @@ exec:
   profiles:
     write: {extra: [-s, workspace-write]}
     review: {extra: [-s, read-only], read_only: true}
+    # Y, observed 2026-12-11 (codex sandbox -P :read-only, the policy -s read-only
+    # selects): writes inside and outside the workdir and a local connect were refused,
+    # but files outside the workdir stay readable. Evaluation only (route.MANAGER_TOOLS).
+    manager: {extra: [-s, read-only], read_only: true}
   forbidden_argv: [--dangerously-bypass-approvals-and-sandbox, --dangerously-bypass-hook-trust, --skip-git-repo-check, --approve-for-me]
 events:
   format: jsonl
@@ -95,6 +99,7 @@ evidence:
   exec.effort: D
   exec.profiles.write: D+Y
   exec.profiles.review: D+Y
+  exec.profiles.manager: D+Y
   exec.forbidden_argv: D
   events.format: D+Y
   events.stream: D+Y

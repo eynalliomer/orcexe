@@ -24,6 +24,14 @@ _REQUIRED_PLACEHOLDERS = ("workdir", "model", "prompt")
 _FAMILIES = {"codex": "openai", "claude-code": "anthropic", "cursor": "cursor"}
 _REVIEW_RULES = {"codex": ("-s", "read-only"), "claude-code": ("--permission-mode", "plan"),
                  "cursor": ("--mode", "plan")}
+# Manager profiles whose read-only isolation was measured. Claude: plan mode, hooks
+# suppressed and a Read/Glob/Grep allow-list confined to the workdir. Codex
+# (2026-12-11): the -s read-only OS sandbox refused writes and network access but
+# reads the whole disk, so route.MANAGER_TOOLS keeps it to evaluation runs.
+# Cursor's plan/ask modes are tool policy only and were not shown to be enforced.
+_MANAGER_RULES = {"claude-code": ("--permission-mode", "plan", "--restricted", "--safe-mode",
+                                  "--tools", "Read,Glob,Grep"),
+                  "codex": ("-s", "read-only")}
 _TAGS = ("D", "Y", "D+Y", "?")
 _SOURCES = ("app-server", "stream", "cmd", "none")
 # Command/version/install facts and uncertain exit codes also carry evidence;
@@ -234,10 +242,10 @@ def _source(value, path, required=(), optional=()):
             _string(value[key], path + "." + key)
 
 
-def _review(data, tokens):
-    path = "exec.profiles.review"
-    if data["exec"]["profiles"]["review"]["read_only"] is not True:
-        _fail(path + ".read_only", "review must assert read_only: true")
+def _review(data, tokens, profile="review"):
+    path = "exec.profiles." + profile
+    if data["exec"]["profiles"][profile]["read_only"] is not True:
+        _fail(path + ".read_only", profile + " must assert read_only: true")
     rule = _REVIEW_RULES.get(data["tool"])
     if rule is None:
         _fail(path, "no verified read-only rule for this tool")
@@ -249,38 +257,43 @@ def _review(data, tokens):
         if (re.search(r"sandbox_mode[\"']?\s*=", token) or
                 token.startswith(("--sandbox", "-s=")) or
                 token.startswith("-s") and token != "-s"):
-            _fail(location, "unverified sandbox override in review argv")
+            _fail(location, "unverified sandbox override in " + profile + " argv")
     positions = [i for i, (token, _) in enumerate(tokens) if token == rule[0]]
     if len(positions) != 1:
         _fail(tokens[positions[-1]][1] if len(positions) > 1 else (path if data["tool"] == "cursor" else path + ".extra"),
-              "review requires exactly one {} {}".format(*rule))
+              profile + " requires exactly one {} {}".format(*rule))
     position = positions[0]
     if position + 1 >= len(tokens) or tokens[position + 1][0] != rule[1]:
         location = tokens[min(position + 1, len(tokens) - 1)][1]
-        _fail(location, "review sandbox must be " + rule[1])
+        _fail(location, profile + " sandbox must be " + rule[1])
     # The selector must actually be an option, rather than a positional value
     # after '--' or the argument of another documented Codex option.
     index = 0
     while index < position:
         token, location = tokens[index]
         if token == "--":
-            _fail(location, "option terminator would disable the review sandbox")
+            _fail(location, "option terminator would disable the " + profile + " sandbox")
         if token in ("-C", "-m", "-c", "-o"):
             if index + 1 == position:
-                _fail(location, "option would consume the review sandbox flag")
+                _fail(location, "option would consume the " + profile + " sandbox flag")
             index += 2
         else:
             index += 1
 
 
 def _manager(data, tokens):
-    """Only the measured Claude allow-list may run a manager."""
+    """Only a measured read-only profile may run a manager (_MANAGER_RULES)."""
     path = "exec.profiles.manager"
-    if data["tool"] != "claude-code" or data["exec"]["profiles"]["manager"]["read_only"] is not True:
+    rule = _MANAGER_RULES.get(data["tool"])
+    if rule is None or data["exec"]["profiles"]["manager"]["read_only"] is not True:
         _fail(path, "manager requires verified read-only isolation")
     extra = data["exec"]["profiles"]["manager"]["extra"]
-    if list(extra) != ["--permission-mode", "plan", "--restricted", "--safe-mode", "--tools", "Read,Glob,Grep"]:
+    if tuple(extra) != rule:
         _fail(path + ".extra", "manager requires the measured isolation flags")
+    if data["tool"] == "codex":
+        # The same option-position and override checks as the measured review sandbox.
+        _review(data, tokens, "manager")
+        return
     values = [token for token, _ in tokens]
     for flag in ("--permission-mode", "--restricted", "--safe-mode", "--strict-mcp-config", "--tools"):
         if values.count(flag) != 1:
@@ -409,7 +422,7 @@ def validate(data: dict) -> None:
     _strings(execution["forbidden_argv"], "exec.forbidden_argv")
     forbidden = GLOBAL_FORBIDDEN_ARGV + tuple(execution["forbidden_argv"])
     _mapping(execution["profiles"], "exec.profiles", ("write", "review"),
-             ("manager",) if data["tool"] == "claude-code" else ())
+             ("manager",) if data["tool"] in _MANAGER_RULES else ())
     base_names = []
     for index, token in enumerate(execution["argv"]):
         path = "exec.argv[{}]".format(index)

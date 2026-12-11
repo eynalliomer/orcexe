@@ -48,3 +48,11 @@ yeni çıktı; `false_alarm`: başka her yeni bulgu (yakın kaçış vakasında,
 yeni bulgu). Tavsiye niteliğindeki bulgular (`advisory`) ayrı tutulur ve alarm sayılmaz. Sonuç
 `eval/results/slop-YYYY-MM-DD.jsonl`. Model, kota ve ağ kullanmaz; bu yüzden
 `tests/unit/test_eval_slop_probe.py` bütün vakaları her test koşusunda yeniden ölçer.
+
+## H1/H2 — manager seçimi (harita ve plan)
+
+Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı değerlendirmeye özel
+`ORCEXE_MANAGER=<araç>/<model>` ile zorlanır (`claude-code/claude-sonnet-5-5`,
+`codex/gpt-6.1-sol`); yetki, kota ve canlı model listesi süzgeçleri geçerli kalır. Codex'in
+`-s read-only` kum havuzu yazmayı ve ağı reddeder ama kopyanın dışındaki dosyaları okuyabilir;
+bu yüzden Codex manager yalnız orcexe'nin kendi fikstürlerinde, değerlendirmede koşar.
