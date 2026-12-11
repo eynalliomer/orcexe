@@ -178,11 +178,11 @@ adaptörünün `write` profiliyle çağrılır ve görev için **yalnız test** 
 taban, iki referans ve her mutant ağacına ayrı ayrı serilir ve fikstürün kendi test komutu koşar:
 
 - `red_first`: değişmemiş tabanda takım **kırmızı**;
-- `passes_reference`: farklı yazılmış **iki** doğru uygulamanın (referans yama) ikisinde de takım
-  **yeşil**; `references_passed` hangisinde geçtiğini gösterir. Yalnız birinde yeşil olan test bir
+- `passes_reference`: farklı yazılmış **üç** doğru uygulamanın (referans yama) hepsinde takım
+  **yeşil**; `references_passed` hangisinde geçtiğini gösterir. Bir referansta kırmızı olan test bir
   uygulamanın rastlantısal ayrıntısını (çıkış kodu 2, mesaj metni, JSON biçimi) sabitlemiştir;
 - `mutants_killed / mutants_total`: makul ama yanlış uygulamalarda (mutant) takım kırmızı.
-  `mutation_score` yalnız takım sağlamsa (kırmızı-önce ve iki referansta yeşil) yazılır; her yerde
+  `mutation_score` yalnız takım sağlamsa (kırmızı-önce ve her referansta yeşil) yazılır; her yerde
   kırmızı olan takım her mutantı "öldürür", bu ölçüm sayılmaz.
 
 Test dışı bir dosyaya dokunmak `touched_non_test_files` ile işaretlenir; o dosyalar değerlendirilen
@@ -193,8 +193,41 @@ modelsiz olarak her mutantın bu testle öldürülebildiğini, referansın gizli
 hiçbir mutantı öldürmediğini ve test dışı düzenlemenin işaretlendiğini denetler. f2-cli
 T1/T3/T4/T5, görev başına 8 mutant (2. tur: satır sonu, yalnız hata yolunda çıkış kodu, sınırda
 bir-eksik, boş/Unicode girdi, stdout'a giden hata, `--file`'ı yok sayma). Gizli kabul testleri
-(H3) iki referansta yeşil, mutantların 30/32'sini öldürür; kalan ikisi görev tanımının söylemediği
+(H3) üç referansta yeşil, mutantların 30/32'sini öldürür; kalan ikisi görev tanımının söylemediği
 ayrıntıdadır (`hidden_misses`: hata mesajının yeri, sayıdan sonra satır sonu). Sonuç `eval/results/acceptance-YYYY-MM-DD.jsonl`; adayın test dosyaları okunmak üzere
 `eval/results/acceptance-tests/<tarih>/` altında saklanır; koşudan sonra
 Codex güven kayıtları run_eval'deki gibi silinir. Sınırlar: Claude'un `write` profilinde Bash yok, testini
 koşamaz (Codex koşabilir); mutantlar elle yazılmıştır ve "yanlış uygulama" uzayının küçük bir örneğidir.
+
+Aşırı sabitleme (`overpinned`, 3. tur): her görevin üçüncü referansı ötekilerden **yalnız** görev
+tanımının açık bıraktığı ayrıntılarda ayrılır; katalogdaki `spec_open` neyin değiştiğini yazar. T1:
+geçersiz konumda çıkış 3 (1. referans 2, 2. referans 1), `usage:`/`error:` olmadan tek satır stderr;
+T3: sıfır baytlık dosya 0 sayılır (1-2 geçersiz JSON diye reddeder); T4: sonda satır sonu olmayan sıkı
+JSON; T5: `error:` sonrası farklı metin ve yardım metni (T5'in tanımı başka pek bir şeyi açık bırakmaz).
+Geçersiz **veri** için argparse hatası (çıkış 2, `error:`) fikstür README'sinde yazılı bir sözleşme
+olduğu için üç referansta da korunur; onu sabitleyen test aşırı sabitlemiş sayılmaz. Bir referansta
+kırmızı olan her test adı `overpinned` listesine girer (hangi referansta olduğu `reference_failures`
+içinde; her referansta kırmızı olan test ya yanlıştır ya da hiçbir referansın yapmadığı bir şeyi ister).
+Modelsiz testler bilinen-iyi ve gizli testlerin üç referansta yeşil kaldığını ve her açık ayrıntıyı
+sabitleyen örnek testin (ör. `returncode in (1, 2)`, `stdout == "[]\n"`, boş dosyada `"0\n"`) yalnız
+o ayrıntıyı değiştiren referansta kırmızı olup işaretlendiğini denetler.
+
+2. tur (iki referans, özet): mutant öldürme her modelde 8/8'e doydu; iki referansta yeşil
+kalan görev sayısı Sonnet 4/4, Opus 3/4, Codex 2/4 — fark büyük olasılıkla çıkış kodu 2, `error:` metni ve
+"boş dosya"nın sıfır bayt okunması gibi tanımın açık bıraktığı ayrıntılardan geliyordu.
+
+3. tur (2026-12-11, T1/T3/T4/T5 × 2 tekrar, effort high, yalnız Claude — Codex haftalık
+değerlendirme sınırında; 16 koşu, hata yok, test dışı dosyaya dokunan yok):
+
+| aday | koşu | kırmızı-önce | üç referansta yeşil | öldürülen mutant | aşırı sabitlenmiş test | ort. süre |
+|---|---|---|---|---|---|---|
+| claude-code/claude-sonnet-5-5 | 8 | 8/8 | 8/8 | 63/64 | 0 | 50 sn |
+| claude-code/claude-opus-5-5 | 8 | 8/8 | 8/8 | 63/64 | 0 | 120 sn |
+
+Kaçan iki mutant (birer kez, iki modelde de T1): `error_on_stdout` — gizli testin de kaçırdığı,
+tanımın söylemediği ayrıntı. Bu turda hiçbir aday testi bir referansı reddetmedi: 2. turdaki Opus
+sapması tekrar etmedi, adaylar boş dosyayı sıfır bayt olarak hiç denemedi, JSON çıktısını bayt bayt
+karşılaştırmadı; çıkış kodu 2 ve `error:` yalnız fikstür README'sinin yazdığı yerlerde (geçersiz veri,
+eksik argüman) sabitlendi. Yani bu ölçüm bu turda modelleri ayırmadı; ayırıcı olduğu 2. turdaki aday
+(Codex) ölçülmedi. Sonuç `eval/results/acceptance-2026-12-11.jsonl` (3. tur satırları `overpinned`
+alanı taşır), testler `eval/results/acceptance-tests/2026-12-11/`.
