@@ -8,12 +8,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import io
+from contextlib import redirect_stderr
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "eval"))
 SPEC = importlib.util.spec_from_file_location("manager_probe", ROOT / "eval" / "manager_probe.py")
 PROBE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROBE)
+ENTRY_SPEC = importlib.util.spec_from_file_location("manager_entry", ROOT / "eval" / "manager_entry.py")
+ENTRY = importlib.util.module_from_spec(ENTRY_SPEC)
+ENTRY_SPEC.loader.exec_module(ENTRY)
 
 
 def good_map():
@@ -83,6 +89,30 @@ class MapScoreTests(unittest.TestCase):
                 self.assertIn(check, PROBE.score_map(data, PROBE.load_checklist())[1])
 
 
+    def test_directory_and_brace_glob_spellings_count(self):
+        # Seen in H1 round 1: bare directory modules and a brace glob over the manifests.
+        data = good_map()
+        data["architecture"]["summary"] = "Core package."
+        data["architecture"]["modules"] = [m for m in data["architecture"]["modules"]
+                                           if m["path"] != "plugins/orcexe/adapters"]
+        data["architecture"]["modules"] += [{"path": "tests", "role": "unit suite"},
+                                            {"path": "eval", "role": "harness"}]
+        data["risk_map"].append({"path_glob": "plugins/orcexe/{adapters,hosts}/*.yaml",
+                                 "class": "other", "reason": "argv"})
+        failed = PROBE.score_map(data, PROBE.load_checklist())[1]
+        for check in ("A2", "A7", "A8"):
+            self.assertNotIn(check, failed)
+
+    def test_prose_mentions_do_not_count_as_directories(self):
+        data = good_map()
+        data["architecture"]["summary"] = "Core package; it runs tests and an evaluation."
+        data["architecture"]["modules"] = [{"path": "plugins/orcexe/src/orcexe/cli.py",
+                                            "role": "runs tests and eval checks"}]
+        failed = PROBE.score_map(data, PROBE.load_checklist())[1]
+        self.assertIn("A7", failed)
+        self.assertIn("A8", failed)
+
+
 class PlanScoreTests(unittest.TestCase):
     def setUp(self):
         self.goal = PROBE.load_goals()["goals"][0]
@@ -118,6 +148,49 @@ class FixtureTests(unittest.TestCase):
                 self.assertTrue((repo / "plugins/orcexe/src/orcexe/slop.py").is_file())
                 heads.append(head)
         self.assertEqual(heads[0], heads[1])
+
+
+    def test_entry_runs_only_on_a_fixture_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, _, _ = PROBE.prepare_repo(Path(directory), PROBE.load_checklist()["commit"])
+            with mock.patch.object(ENTRY.cli, "main", return_value=0) as run, \
+                    mock.patch.object(ENTRY.route, "set_evaluation_manager"):
+                self.assertEqual(ENTRY.main(["codex/gpt-6.1-sol", "map", "--repo", str(repo), "--json"]), 0)
+            run.assert_called_once_with(["map", "--repo", str(repo), "--json"])
+            other = Path(directory) / "other"
+            other.mkdir()
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            (other / "a.txt").write_text("a")
+            subprocess.run(["git", "-C", str(other), "add", "a.txt"], check=True)
+            subprocess.run(["git", "-C", str(other), "-c", "user.name=t", "-c", "user.email=t" + chr(64) + "t",
+                            "commit", "-qm", "a"], check=True)
+            for target in (other, Path(directory) / "missing"):
+                with self.subTest(target=target.name), mock.patch.object(ENTRY.cli, "main") as run, \
+                        mock.patch.object(ENTRY.route, "set_evaluation_manager") as setter, \
+                        redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(ENTRY.main(["codex/gpt-6.1-sol", "map", "--repo", str(target)]), 2)
+                    run.assert_not_called()
+                    setter.assert_not_called()
+                    self.assertIn("not_an_evaluation_fixture", error.getvalue())
+
+
+class CallTests(unittest.TestCase):
+    def test_default_uses_the_cli_and_candidates_go_through_the_entry(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(PROBE.run_eval, "_orcexe", return_value=done) as run:
+            PROBE._call(Path("r"), {}, 5, "default", "map", "--json")
+            PROBE._call(Path("r"), {}, 5, "codex/gpt-6.1-sol", "map", "--json")
+        first, second = run.call_args_list
+        self.assertEqual(first.args[2:], ("map", "--json"))
+        self.assertIsNone(first.kwargs.get("entry"))
+        self.assertEqual(second.args[2:], ("codex/gpt-6.1-sol", "map", "--json"))
+        self.assertEqual(second.kwargs["entry"], PROBE.ENTRY)
+
+    def test_one_retry_for_invalid_manager_output(self):
+        bad = subprocess.CompletedProcess([], 2, "", "not_seen: manager_output_invalid\n")
+        with mock.patch.object(PROBE.run_eval, "_orcexe", return_value=bad) as run:
+            PROBE._call(Path("r"), {}, 5, "default", "map")
+        self.assertEqual(run.call_count, 2)
 
 
 class ArgumentTests(unittest.TestCase):

@@ -43,7 +43,7 @@ RESULT_FIELDS = (
 )
 
 
-def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S):
+def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S, entry=None):
     """Run this checkout's CLI with the caller's isolated Git environment.
 
     Executor and manager CLIs authenticate from the user's real home, so the
@@ -57,7 +57,8 @@ def _orcexe(repo, env, *arguments, timeout=ORCEXE_TIMEOUT_S):
             child_env[name] = os.environ[name]
         else:
             child_env.pop(name, None)
-    return subprocess.run(["python3", "-m", "orcexe", *arguments],
+    command = ["python3", str(entry)] if entry else ["python3", "-m", "orcexe"]
+    return subprocess.run([*command, *arguments],
                           cwd=repo, env=child_env, shell=False, check=False,
                           capture_output=True, text=True, timeout=timeout)
 

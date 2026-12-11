@@ -4,7 +4,7 @@ The fixture is orcexe itself at a fixed commit (eval/manager/*.json name it),
 extracted with git archive into a temporary repository whose commit is
 deterministic (fixed identity and dates), so every run sees the same HEAD.
 
-H1 (map): `orcexe map --full` with the candidate forced through ORCEXE_MANAGER;
+H1 (map): `orcexe map --full` with the candidate forced by eval/manager_entry.py;
 the map is scored against eval/manager/orcexe-checklist.json.
 H2 (plan): every candidate plans from the same reference map (made once with the
 product's default manager and kept under --out), with stand-in answers; the plan
@@ -159,19 +159,26 @@ def prepare_repo(directory, commit):
     return repo, env, head
 
 
-def _call(repo, env, timeout, *arguments):
-    completed = run_eval._orcexe(repo, env, *arguments, timeout=timeout)
+ENTRY = Path(__file__).resolve().parent / "manager_entry.py"
+
+
+def _call(repo, env, timeout, manager, *arguments):
+    """map/plan with the default manager, or the candidate set in-process by manager_entry.py."""
+    def once():
+        if manager == "default":
+            return run_eval._orcexe(repo, env, *arguments, timeout=timeout)
+        return run_eval._orcexe(repo, env, manager, *arguments, timeout=timeout, entry=ENTRY)
+    completed = once()
     if completed.returncode != 0 and "manager_output_invalid" in (completed.stderr or ""):
-        completed = run_eval._orcexe(repo, env, *arguments, timeout=timeout)
+        completed = once()
     return completed
 
 
-def _manager_env(env, manager):
-    env = dict(env)
-    env.pop("ORCEXE_MANAGER", None)
-    if manager != "default":
-        env["ORCEXE_MANAGER"] = manager
-    return env
+def _keep_raw(env, artifact):
+    """Keep the manager's raw reply beside the scored artifact (dropped items say only why)."""
+    runs = sorted(Path(env["ORCEXE_STATE_DIR"]).glob("runs/map-*/final.md"), key=lambda p: p.stat().st_mtime)
+    if runs:
+        shutil.copyfile(runs[-1], artifact.with_suffix(".raw.md"))
 
 
 def _failure(completed):
@@ -186,7 +193,7 @@ def run_map(args, index):
     try:
         with tempfile.TemporaryDirectory(prefix="orcexe-manager-eval-") as temporary:
             repo, env, _ = prepare_repo(Path(temporary), args.commit)
-            completed = _call(repo, _manager_env(env, args.manager), args.timeout, "map", "--full", "--json")
+            completed = _call(repo, env, args.timeout, args.manager, "map", "--full", "--json")
             if completed.returncode != 0:
                 result.update(outcome="failed", error=_failure(completed))
             else:
@@ -195,6 +202,7 @@ def run_map(args, index):
                 artifact = args.artifacts / "map-{}-{}-{}.json".format(
                     args.manager.replace("/", "_"), args.stamp, index)
                 artifact.write_text(json.dumps(project_map, ensure_ascii=False, indent=1), encoding="utf-8")
+                _keep_raw(env, artifact)
                 result.update(outcome="mapped", score=score, checks_failed=failed, metrics=metrics,
                               artifact=artifact.name)
     except Exception as exc:
@@ -210,7 +218,7 @@ def reference_map(args):
         return reference
     with tempfile.TemporaryDirectory(prefix="orcexe-manager-ref-") as temporary:
         repo, env, head = prepare_repo(Path(temporary), args.commit)
-        completed = _call(repo, _manager_env(env, "default"), args.timeout, "map", "--full", "--json")
+        completed = _call(repo, env, args.timeout, "default", "map", "--full", "--json")
         if completed.returncode != 0:
             raise ValueError("reference map failed: " + _failure(completed))
         reference.parent.mkdir(parents=True, exist_ok=True)
@@ -230,11 +238,10 @@ def run_plan(args, index, goal):
             if head != (reference / "HEAD").read_text(encoding="utf-8").strip():
                 raise ValueError("fixture HEAD is not deterministic")
             shutil.copytree(reference / ".orcexe", repo / ".orcexe", symlinks=True)
-            env = _manager_env(env, args.manager)
             text = run_eval.goal_text(goal)
             answered = set()
             while True:
-                proposed = _call(repo, env, args.timeout, "plan", "--goal", text, "--json")
+                proposed = _call(repo, env, args.timeout, args.manager, "plan", "--goal", text, "--json")
                 if proposed.returncode == 0:
                     break
                 if "not_seen: questions_pending" not in (proposed.stderr or "").splitlines():

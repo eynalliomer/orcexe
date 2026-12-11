@@ -7,9 +7,13 @@ deliberately no environment variable or command-line flag for it: the repository
 being mapped can set environment variables for the host that runs orcexe
 (.claude/settings.json env, .envrc), and Codex's read-only sandbox can read the
 whole disk (security review 2026-12-11). Every routing filter still applies.
+It also refuses any repository whose HEAD tree is not the tree of a commit named
+by eval/manager/*.json: the whole-disk reader runs only on our own fixtures.
 """
 
+import json
 from pathlib import Path
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,9 +21,35 @@ sys.path.insert(0, str(ROOT / "plugins" / "orcexe" / "src"))
 from orcexe import cli, route  # noqa: E402
 
 
+def _tree(repo, revision):
+    completed = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", revision + "^{tree}"],
+                               capture_output=True, text=True, check=False)
+    return completed.stdout.strip() if completed.returncode == 0 else None
+
+
+def fixture_trees():
+    """Trees of the commits the H1/H2 lists name, read from this checkout."""
+    trees = set()
+    for path in sorted((ROOT / "eval" / "manager").glob("*.json")):
+        commit = json.loads(path.read_text(encoding="utf-8")).get("commit")
+        tree = _tree(ROOT, commit) if isinstance(commit, str) and commit else None
+        if tree:
+            trees.add(tree)
+    return trees
+
+
+def _target(arguments):
+    if "--repo" in arguments[:-1]:
+        return Path(arguments[arguments.index("--repo") + 1])
+    return Path.cwd()
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] not in ("map", "plan"):
         print("usage: manager_entry.py <tool>/<model> map|plan [options]", file=sys.stderr)
+        return 2
+    if _tree(_target(argv[2:]), "HEAD") not in fixture_trees():
+        print("not_seen: not_an_evaluation_fixture", file=sys.stderr)
         return 2
     try:
         route.set_evaluation_manager(argv[0])

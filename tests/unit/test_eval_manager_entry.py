@@ -16,6 +16,11 @@ SPEC.loader.exec_module(ENTRY)
 class ManagerEntryTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(route.set_evaluation_manager, None)
+        # The fixture-tree check has its own test (test_eval_manager_probe); pass it here.
+        for name, value in (("fixture_trees", {"T"}), ("_tree", "T")):
+            patcher = mock.patch.object(ENTRY, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_sets_the_manager_in_process_and_runs_the_command(self):
         seen = []

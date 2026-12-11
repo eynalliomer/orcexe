@@ -71,7 +71,7 @@
     "risk_map",
     "do_not_touch"
    ],
-   "present": "plugins/orcexe/adapters(?:/|\\b)"
+   "present": "plugins/orcexe/(?:adapters|\\{[^}\\n]*\\badapters\\b[^}\\n]*\\})(?:/|\\b)"
   },
   {
    "id": "A3",
@@ -121,7 +121,7 @@
     "modules",
     "summary"
    ],
-   "present": "(?:^|[\\s/'\"(])eval/|run_eval"
+   "present": "^eval(?:/|\\s|$)|(?:^|[\\s/'\\\"(])eval/|run_eval"
   },
   {
    "id": "A8",
@@ -131,7 +131,7 @@
     "modules",
     "summary"
    ],
-   "present": "(?:^|[\\s'\"(])tests/"
+   "present": "^tests(?:/|\\s|$)|(?:^|[\\s'\\\"(])tests/"
   },
   {
    "id": "R1",

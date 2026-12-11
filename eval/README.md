@@ -57,6 +57,9 @@ Manager üründe yalnız Claude'dur. Ölçümde başka bir manager adayı
 süzgeçleri geçerli kalır. Ortam değişkeni ya da bayrak bilerek yok: haritalanan depo ikisini de
 ayarlayabilir (`.claude/settings.json` `env`, `.envrc`) — güvenlik incelemesi, 2026-12-11.
 Codex manager kullanıcının `~/.codex` ayarıyla (MCP sunucuları, genel `AGENTS.md`) koşar; ölçülen
-şey "Codex, kurulu hâliyle"dir. Codex'in
+şey "Codex, kurulu hâliyle"dir. Giriş betiği yalnız HEAD ağacı `eval/manager/*.json` içindeki commit'in ağacı olan
+depoda çalışır (`not_an_evaluation_fixture`); tüm diski okuyan aday yalnız kendi fikstürümüzü
+görür. Her haritanın yanında manager'ın ham yanıtı (`*.raw.md`) saklanır: orcexe'nin attığı
+maddeler haritada yalnız gerekçeyle (`dropped`) görünür. Codex'in
 `-s read-only` kum havuzu yazmayı ve ağı reddeder ama kopyanın dışındaki dosyaları okuyabilir;
 bu yüzden Codex manager yalnız orcexe'nin kendi fikstürlerinde, değerlendirmede koşar.
