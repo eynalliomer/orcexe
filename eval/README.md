@@ -101,7 +101,8 @@ bu yüzden Codex manager yalnız orcexe'nin kendi fikstürlerinde, değerlendirm
 
 ```bash
 PYTHONPATH=plugins/orcexe/src python3 eval/brief_style_probe.py \
-  --fixture f2-cli --task T1 T3 --executor claude [codex cursor] [--style neutral family] [--repeat 1]
+  --fixture f2-cli --task T3 T4 T5 --executor claude [codex cursor] \
+  [--style neutral neutral_cmd family] [--repeat 2] [--parallel 3] [--stop-at 00:40]
 ```
 
 Soru (karar 111): yürütücü brief'ini aileye göre biçimlendirmek (Anthropic / OpenAI / Cursor) aynı
@@ -122,9 +123,13 @@ aynı gerekçe: hedef depo ikisini de ayarlayabilir).
 - Sonuç `eval/results/brief-style-YYYY-MM-DD.jsonl`: run_eval alanları + `style`, `family`, `rounds`
   (= deneme sayısı), `tokens` (yürütücü kullanımı, denemeler toplamı), `brief_applied` (ilk denemenin
   brief'i istenen düzende mi).
-- Zayıflık: aile brief'i nötrde olmayan bir bilgi de ekler (kapının test komutu). Fark çıkarsa stil mi,
-  komut bilgisi mi ayrılamaz; ayırmak için üçüncü bir stil (nötr + komut) gerekir. Model ailesi araca
-  göre seçilir (Cursor'da Claude/GPT modeli koşsa da `cursor`).
+- `neutral_cmd`: nötr brief + yalnız aile stilinin kapı test komutunu söyleyen cümlesi, aile düzeninin
+  koyduğu yerde (Anthropic: sonda "# Before you finish"; OpenAI/Cursor: başta "# Check"). Aile brief'i
+  nötrde olmayan bir bilgi (komut) de eklediği için düzen etkisi ile bilgi etkisini bu üçüncü stil ayırır.
+- Tanı alanları (redakte, sınırlı): `task_states`, `gate_events` (defter nedenleri), `failed_checks`
+  (`gate.json`), `final_text` (son yürütücü mesajının sonu), `acceptance_output`, `landed`.
+- `--parallel` en çok 3 koşu (her biri kendi geçici dizininde); `--stop-at` o saatten sonra yeni koşu
+  başlatmaz. Model ailesi araca göre seçilir (Cursor'da Claude/GPT modeli koşsa da `cursor`).
 
 İlk tur (2026-12-11, f2-cli, tekrar 1; n çok küçük, sonuç değil boru hattı kanıtı):
 
@@ -139,6 +144,26 @@ aynı gerekçe: hedef depo ikisini de ayarlayabilir).
 T1 H8'e uygun değil: planlayıcı "remove" yüzünden görevi (ya da alt görevini) riskli şeride atıyor,
 sözleşme onayı beklendiği için yürütücü hiç koşmuyor ya da iniş olmuyor — stilden bağımsız. Sonraki
 turlar hızlı/standart kalan görevlerle (T3, T4, T5) ve birkaç tekrarla yapılmalı.
+
+İkinci tur (2026-12-11, yalnız claude-code/claude-sonnet-5-5, T3/T4/T5 × 3 stil × 2 tekrar = 18 koşu,
+`--parallel 3`):
+
+| stil | kabul | ortalama deneme (alt görevler toplamı) | ORCEXE_EXIT |
+|---|---|---|---|
+| neutral | 5/6 (1 koşu yürütücüye hiç ulaşmadı) | 1,0 (6/6, yürütücüsüz 0 dahil) | 5 DONE_WITH_CONCERNS |
+| neutral_cmd | 6/6 | 1,17 | 4 BLOCKED, 2 DONE_WITH_CONCERNS |
+| family | 6/6 | 1,0 | 5 DONE_WITH_CONCERNS, 1 BLOCKED |
+
+Görev başına: T3 her stilde 2/2 (1 deneme); T4 her stilde 2/2 (planlayıcı iki kez iki alt göreve böldü);
+T5 neutral 1/2, neutral_cmd 2/2, family 2/2. Tek red (T5 neutral, tekrar 0) stilden değil:
+planlayıcı alt görevi riskli şeride attı (`risk_word:prod`), `awaiting_approval`, yürütücü koşmadı.
+18 koşunun hepsinde her yürütücü denemesi kapıyı ilk seferde geçti.
+
+Bulgu: Claude yürütücüsünün yazma profili Bash'i kapatır (`adapters/claude.yaml`:
+`--disallowedTools Bash,…`). "Test komutunu çalıştır" cümlesi bu yüzden yapılamaz; komutu söyleyen
+stiller kendini `BLOCKED` raporluyor (neutral_cmd 4/6) ama kapı öz-raporu değil ağacı ölçtüğü için kabul
+değişmiyor. Claude için anlamlı bir H8 karşılaştırması ya bu cümleyi çıkarmalı ya da Bash'e izin
+verilmesini ayrı bir karar olarak ele almalı.
 
 ## H4 — kabul testi yazarı (acceptance_author)
 

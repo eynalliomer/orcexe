@@ -75,7 +75,10 @@ def _short(text, cap, keep_end=False):
     text = redact(" ".join(str(text).split()))
     if len(text) <= cap:
         return text
-    return "..." + text[-(cap - 3):] if keep_end else text[:cap - 3] + "..."
+    if keep_end:  # the opening (often the concerns) and the end (ORCEXE_EXIT line)
+        head = cap // 3
+        return text[:head] + " ... " + text[-(cap - head - 5):]
+    return text[:cap - 3] + "..."
 
 
 def diagnosis(repo):

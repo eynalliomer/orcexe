@@ -242,6 +242,7 @@ class ProbeTests(unittest.TestCase):
         (repo / ".orcexe" / "runs" / "task-abc123" / "attempt-2" / "final.md").unlink()
         final = PROBE.diagnosis(repo)["final_text"]
         self.assertTrue(final.endswith("ORCEXE_EXIT: DONE"))
+        self.assertTrue(final.startswith("start yyy"))
         self.assertLessEqual(len(final), PROBE.FINAL_TEXT_CAP)
         self.assertNotIn(secret, final)
         self.assertEqual(PROBE.diagnosis(self.directory / "missing"),
