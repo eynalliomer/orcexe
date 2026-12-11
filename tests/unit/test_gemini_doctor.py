@@ -60,7 +60,7 @@ class GeminiDoctorTests(unittest.TestCase):
         self.addCleanup(patch.stop)
         return result
 
-    def fake(self, name="gemini", payload='{"loggedIn": true}', delay=0):
+    def fake(self, name="agy", payload="Fetching available models...\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\n", delay=0):
         script = self.bin / (name + "-cli.py" if os.name == "nt" else name)
         script.write_text(
             "#!" + sys.executable + "\n"
@@ -94,7 +94,9 @@ class GeminiDoctorTests(unittest.TestCase):
         baseline = self.report()
         self.gemini_check(baseline, "missing")
         for name, payload, state in (
-                ("gemini", json.dumps(dict(loggedIn=True, userEmail=EMAIL)), "ready"),
+                ("gemini", json.dumps(dict(loggedIn=True, userEmail=EMAIL)), "installed_no_auth"),
+                ("agy", "Fetching available models...\ngemini-test\tGemini Test", "ready"),
+                ("agy", "", "installed_no_auth"),
                 ("agy", '{"loggedIn": false}', "installed_no_auth"),
                 ("agy", "malformed fixture-private-output", "installed_no_auth")):
             with self.subTest(binary=name, state=state):
@@ -110,9 +112,9 @@ class GeminiDoctorTests(unittest.TestCase):
                 for private in (EMAIL, "fixture-private-output", "fixture-private-diagnostic",
                                 str(self.home), str(self.bin)):
                     self.assertNotIn(private, serialized)
-        self.assertEqual([c["binary"] for c in self.log()], ["gemini", "agy", "agy"])
+        self.assertEqual([c["binary"] for c in self.log()], ["agy", "agy", "agy", "agy"])
         for call in self.log():
-            self.assertEqual(call["argv"], ["auth", "status", "--json"])
+            self.assertEqual(call["argv"], ["models"])
             self.assertEqual(call["stdin"], "")
             self.assertEqual(call["env"]["HOME"], str(self.home))
             self.assertEqual(call["env"]["PATH"], str(self.bin))

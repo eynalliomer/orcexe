@@ -62,7 +62,7 @@ class GeminiAdapterTests(unittest.TestCase):
         options.setdefault('kill_grace_s', scaled(.1))
         return GeminiAdapter(**options)
 
-    def fake(self, name='gemini', payload='{"loggedIn": true}', code=0, delay=0):
+    def fake(self, name='agy', payload='Fetching available models...\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\nclaude-opus-5-5-high\tClaude Opus\n', code=0, delay=0, stderr='fixture diagnostic\n'):
         script = self.bin / (name + '-cli.py' if os.name == 'nt' else name)
         script.write_text(
             '#!' + sys.executable + '\n'
@@ -74,7 +74,7 @@ class GeminiAdapterTests(unittest.TestCase):
             '        stdin=sys.stdin.read())) + "\\n")\n'
             'time.sleep(' + repr(delay) + ')\n'
             'sys.stdout.write(' + repr(payload) + ')\n'
-            'sys.stderr.write("fixture diagnostic\\n")\n'
+            'sys.stderr.write(' + repr(stderr) + ')\n'
             'sys.exit(' + repr(code) + ')\n', encoding='utf-8')
         script.chmod(0o755)
         if os.name == 'nt':
@@ -96,20 +96,23 @@ class GeminiAdapterTests(unittest.TestCase):
                 self.assertEqual(adapter.auth_status()['state'], 'missing')
         self.assertEqual(self.log(), [])
 
-    def test_gemini_fallback_and_noninteractive_status_only(self):
-        binary = self.fake()
+    def test_gemini_fallback_login_is_unverified_without_spawning(self):
+        binary = self.fake('gemini')
         adapter = self.adapter()
         self.assertEqual(adapter._binary(), str(binary))
-        self.assertEqual(adapter.auth_status(), dict(state='ready', method='unknown', plan=None, source='probe'))
-        calls = self.log()
-        self.assertEqual(len(calls), 1)
-        names = calls[0].pop('names')
-        self.assertTrue(set(adapter._environment()).issubset(names))
-        self.assertEqual(calls, [dict(binary='gemini', argv=['auth', 'status', '--json'],
-            home=str(self.home), stdin='')])
-        home_entries = {entry.name for entry in self.home.iterdir()}
-        self.assertNotIn('.gemini', home_entries)
-        self.assertTrue(home_entries <= {'Library'})
+        self.assertEqual(adapter.auth_status(), dict(state='installed_no_auth',
+            method='unknown', plan=None, source='none'))
+        self.assertEqual(adapter.list_models(), dict(models=None, source='none'))
+        self.assertEqual(self.log(), [])
+
+    def test_models_probe_never_calls_unsupported_auth(self):
+        self.fake()
+        adapter = self.adapter()
+        self.assertEqual(adapter.auth_status()['state'], 'ready')
+        self.assertEqual(adapter.list_models(), dict(models=['gemini-4-carbon-low',
+            'claude-opus-5-5-high'], source='probe'))
+        self.assertEqual([c['argv'] for c in self.log()], [['models'], ['models']])
+        self.assertTrue(all(c['stdin'] == '' for c in self.log()))
 
     def test_agy_preferred_and_failed_probe_does_not_fall_back(self):
         self.fake('gemini')
@@ -122,7 +125,7 @@ class GeminiAdapterTests(unittest.TestCase):
 
     def test_failed_logged_out_or_unrecognized_probe_is_not_ready(self):
         cases = [('{"loggedIn": true}', 1), ('{"loggedIn": false}', 0),
-                 ('{}', 0), ('[]', 0), ('null', 0), ('', 0), ('not JSON', 0),
+                 ('{}', 0), ('[]', 0), ('null', 0), ('', 0), ('not JSON', 0), ('id\t', 0), ('\tName', 0), ('id\tName\textra', 0),
                  ('{"loggedIn": 1}', 0), ('{"loggedIn": "true"}', 0),
                  ('{"loggedIn": true}\n{"loggedIn": true}', 0),
                  ('{"loggedIn": true}junk', 0)]
@@ -145,7 +148,7 @@ class GeminiAdapterTests(unittest.TestCase):
         self.assertEqual(self.log(), [])
 
     def test_probe_never_reads_logs_or_forwards_key_or_account_details(self):
-        self.fake(payload='{"loggedIn": true, "account": "fixture-account"}')
+        self.fake(payload='fixture-account\ngemini-test\tGemini Test')
         self.env['GEMINI_API_KEY'] = 'fixture-private-key'
         adapter = self.adapter(env=NameOnlyEnvironment(self.env), allow_extra=('GEMINI_API_KEY',))
         output, error = io.StringIO(), io.StringIO()
@@ -158,7 +161,7 @@ class GeminiAdapterTests(unittest.TestCase):
             self.assertNotIn(private, combined)
 
     def test_stdout_limit_in_bytes_and_whole_document(self):
-        good = '{"loggedIn": true}'
+        good = 'gemini-test\tGemini Test'
         cases = [(good + ' ' * (65536 - len(good)), 'ready'),
                  (good + ' ' * 65536, 'installed_no_auth'),
                  (good + '\n' * 65536, 'installed_no_auth'),
@@ -167,6 +170,27 @@ class GeminiAdapterTests(unittest.TestCase):
             with self.subTest(length=len(payload)):
                 self.fake(payload=payload)
                 self.assertEqual(self.adapter().auth_status()['state'], state)
+
+    def test_usage_parses_remaining_and_reset_and_fails_closed(self):
+        good = ('Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-18T19:00:58Z\n'
+                'Claude and GPT models\tFive Hour Limit Remaining\t25%\t2026-12-12T01:00:00Z\n')
+        self.fake(payload=good)
+        quota = self.adapter().quota()
+        self.assertEqual(quota['source'], 'probe')
+        self.assertIsNone(quota['allowed'])
+        self.assertEqual([w['used_pct'] for w in quota['windows']], [0, 75])
+        self.assertEqual(quota['windows'][0]['resets_at'], '2026-12-18T19:00:58Z')
+        self.assertEqual(self.log()[-1]['argv'], ['usage'])
+        # Observed with agy 1.5.29: a window that has not started has no reset time.
+        self.fake(payload=good + 'Claude and GPT models\tWeekly Limit Remaining\t100%\t\n')
+        quota = self.adapter().quota()
+        self.assertEqual([w['resets_at'] for w in quota['windows']],
+                         ['2026-12-18T19:00:58Z', '2026-12-12T01:00:00Z', None])
+        for payload, code in (('', 0), ('garbage', 0), (good, 2),
+                              (good.replace('100%', '101%'), 0),
+                              (good.replace('2026-12-18T19:00:58Z', 'bad'), 0)):
+            self.fake(payload=payload, code=code)
+            self.assertEqual(self.adapter().quota(), dict(windows=[], allowed=None, source='none'))
 
     def test_probe_timeout_is_bounded_and_not_ready(self):
         self.fake(delay=roomy() * 2)
@@ -215,14 +239,71 @@ class GeminiRunTests(GitFixture):
     def stream(*events):
         return '\n'.join(json.dumps(event) for event in events) + '\n'
 
+    def agy_payload(self, status='SUCCESS', response='OK\n'):
+        return self.stream(
+            dict(event='init', init=dict(model='gemini-4-carbon-low', cwd=str(self.work),
+                                        permission_mode='request-review')),
+            dict(event='step_update', step_update=dict(step_index=1, state='ACTIVE',
+                 step_type='agent_response', text_delta='Intermediate')),
+            dict(event='result', result=dict(status=status, response=response,
+                 duration_seconds=4.03, num_turns=1, usage=dict(input_tokens=12299,
+                 output_tokens=2, thinking_tokens=0, cache_read_tokens=0, total_tokens=12301))))
+
+    def test_agy_success_usage_and_profile_permissions(self):
+        for profile in ('review', 'write'):
+            self.fake('agy', payload=self.agy_payload())
+            req = self.request(profile, profile=profile,
+                               run_dir=str(self.work / '.orcexe' / 'runs' / profile))
+            result = self.adapter().run(req)
+            self.assertEqual(result['status'], 'completed')
+            self.assertEqual(Path(result['final_text_path']).read_text(), 'OK\n')
+            self.assertEqual(result['usage'], dict(input=12299, output=2, reasoning=0,
+                                                 cached_read=0, cache_write=None))
+            self.assertEqual(result['model_actual'], 'gemini-4-carbon-low')
+            argv = self.log()[-1]['argv']
+            self.assertEqual(argv[argv.index('--print-timeout') + 1], '{}s'.format(req.timeout_s))
+            self.assertNotIn('--dangerously-skip-permissions', argv)
+            # The brief sits alone in input/; only that directory joins the workspace.
+            added = Path(argv[argv.index('--add-dir') + 1])
+            self.assertEqual(added, Path(req.run_dir) / 'input')
+            self.assertEqual(sorted(p.name for p in added.iterdir()), ['brief.md'])
+            self.assertIn(str(added / 'brief.md'), argv[argv.index('-p') + 1])
+            if profile == 'write':
+                self.assertIn('--sandbox', argv)
+                self.assertNotIn('--mode', argv)
+            else:
+                self.assertEqual(argv[-2:], ['--mode', 'plan'])
+                self.assertNotIn('--sandbox', argv)
+            self.assertEqual(self.log()[-1]['stdin'], '')
+
+    def test_agy_failed_missing_result_and_permission_denial(self):
+        for name, payload, stderr in (
+                ('failed', self.agy_payload(status='ERROR'), ''),
+                ('missing', self.stream(dict(event='init')), ''),
+                ('bad-result', self.stream(dict(event='result', result={'status': 'SUCCESS'})), ''),
+                ('early-error', self.stream(dict(event='error'),
+                    *([dict(event='step_update', step_update={})] * 40)) + self.agy_payload(), ''),
+                ('permission', self.agy_payload(response=''),
+                 'jetski: no output produced — a tool required the "read_file" permission '
+                 'that headless mode cannot prompt for, so it was auto-denied password=SecretCanary93')):
+            self.fake('agy', payload=payload, stderr=stderr)
+            result = self.adapter().run(self.request(name))
+            self.assertEqual(result['status'], 'failed')
+            if name == 'permission':
+                self.assertIn('permission_denied', result['warnings'])
+                tail = Path(result['stderr_tail_path']).read_text()
+                self.assertIn('auto-denied', tail)
+                self.assertNotIn('SecretCanary93', tail)
+                self.assertEqual(Path(result['final_text_path']).read_text(), '')
+
     def test_resolved_binary_noninteractive_argv_and_filtered_environment(self):
         self.env['GEMINI_API_KEY'] = 'fixture-' + 'private-key'
         self.env['gemini_api_key'] = 'fixture-' + 'lower-key'
         self.env['UNRELATED_VALUE'] = 'fixture-private-value'
         payload = self.stream(dict(type='message', role='assistant', content='Answer'),
                               dict(type='result', status='success'))
-        self.fake(payload=payload)
-        for case, name in enumerate(('gemini', 'agy'), 1):
+        self.fake('gemini', payload=payload)
+        for case, name in enumerate(('gemini',), 1):
             with self.subTest(case=case):
                 if name == 'agy':
                     self.fake('agy', payload=payload)
@@ -257,7 +338,7 @@ class GeminiRunTests(GitFixture):
             dict(type='message', role='assistant', content=answer[:20], delta=True),
             dict(type='message', role='assistant', content=answer[20:], delta=True),
             dict(type='result', status='success'))
-        self.fake(payload=payload)
+        self.fake('gemini', payload=payload)
         adapter, req = self.adapter(), self.request()
         self.assertTrue(gemini._redact_final is base._redact_final, 'case id 10')
         with mock.patch.object(gemini, '_redact_final', wraps=base._redact_final) as final:
@@ -270,7 +351,7 @@ class GeminiRunTests(GitFixture):
         events = [json.loads(line) for line in Path(result['events_path']).read_text().splitlines()]
         self.assertTrue(len(events) == 4, 'case id 15')
         # A complete secret in an independent event is redacted before publication.
-        self.fake(payload=self.stream(dict(type='message', role='assistant', content=answer),
+        self.fake('gemini', payload=self.stream(dict(type='message', role='assistant', content=answer),
                                     dict(type='result', status='success')))
         result = self.adapter().run(self.request('whole'))
         self.assertTrue(canary not in Path(result['events_path']).read_text(), 'case id 16')
@@ -279,17 +360,17 @@ class GeminiRunTests(GitFixture):
         for case, code, terminal in ((20, 7, dict(type='result', status='success')),
                 (21, 0, dict(type='result', status='error')),
                 (22, 0, dict(type='error', message='fixture error'))):
-            self.fake(payload=self.stream(dict(type='message', role='assistant', content='Done'), terminal),
+            self.fake('gemini', payload=self.stream(dict(type='message', role='assistant', content='Done'), terminal),
                       code=code)
             result = self.adapter().run(self.request('case%d' % case))
             self.assertTrue(result['status'] == 'failed' and result['exit_code'] == code,
                             'case id %d' % case)
 
     def test_real_timeout_and_runner_status_mapping(self):
-        self.fake(delay=roomy(2))
+        self.fake('gemini', delay=roomy(2))
         result = self.adapter().run(self.request('timeout', timeout_s=scaled(.3)))
         self.assertTrue(result['status'] == 'timeout', 'case id 30')
-        self.fake(payload=self.stream(dict(type='message', role='assistant', content='Done'),
+        self.fake('gemini', payload=self.stream(dict(type='message', role='assistant', content='Done'),
                                     dict(type='result', status='success')))
         runner = proc.run
         for case, status, expected in ((31, 'spawn_error', 'failed'), (32, 'stalled', 'stalled'),
@@ -305,7 +386,7 @@ class GeminiRunTests(GitFixture):
         payload = 'not JSON\n[]\nnull\n' + 'x' * 65537 + '\n' + self.stream(
             dict(type='message', role='assistant', content='Final answer'),
             dict(type='result', status='success'))
-        self.fake(payload=payload)
+        self.fake('gemini', payload=payload)
         adapter, req = self.adapter(), self.request()
         result = adapter.run(req)
         self.assertTrue(adapter.final_text(req.run_id) == 'Final answer', 'case id 40')
@@ -323,19 +404,19 @@ class GeminiRunTests(GitFixture):
 
     def test_long_stream_keeps_answer_and_earlier_error_evidence(self):
         messages = [dict(type='message', role='assistant', content='chunk ', delta=True)] * 40
-        self.fake(payload=self.stream(*messages, dict(type='result', status='success')))
+        self.fake('gemini', payload=self.stream(*messages, dict(type='result', status='success')))
         adapter, req = self.adapter(), self.request()
         result = adapter.run(req)
         self.assertTrue(result['status'] == 'completed', 'case id 60')
         self.assertTrue(adapter.final_text(req.run_id) == 'chunk ' * 40, 'case id 61')
-        self.fake(payload=self.stream(dict(type='error'), *messages,
+        self.fake('gemini', payload=self.stream(dict(type='error'), *messages,
                                      dict(type='result', status='success')))
         result = self.adapter().run(self.request('error'))
         self.assertTrue(result['status'] == 'failed', 'case id 62')
 
     def test_result_text_replaces_intermediate_messages_and_preserves_json(self):
         answer = json.dumps({'reason': 'Checked `' + 'to' + 'ken' + '=call("sample")`.', 'pass': True})
-        self.fake(payload=self.stream(dict(type='message', role='assistant', content='Intermediate'),
+        self.fake('gemini', payload=self.stream(dict(type='message', role='assistant', content='Intermediate'),
             dict(type='result', status='success', result=answer)))
         adapter, req = self.adapter(), self.request()
         result = adapter.run(req)
@@ -345,7 +426,7 @@ class GeminiRunTests(GitFixture):
 
     def test_accumulated_text_is_byte_bounded_and_main_write_is_refused(self):
         message = dict(type='message', role='assistant', content='é' * 10000, delta=True)
-        self.fake(payload=self.stream(*([message] * 5), dict(type='result', status='success')))
+        self.fake('gemini', payload=self.stream(*([message] * 5), dict(type='result', status='success')))
         adapter, req = self.adapter(), self.request()
         result = adapter.run(req)
         self.assertTrue(len(adapter.final_text(req.run_id).encode('utf-8')) <= 65536, 'case id 80')

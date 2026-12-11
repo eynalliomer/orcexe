@@ -1,5 +1,7 @@
 ## Unreleased
 
+- GeminiAdapter now probes Antigravity `agy` 1.5.29 through `models` and `usage`, reads its nested stream-json results and token usage, applies plan/sandbox profiles, and rejects silent headless permission denials; legacy `gemini` login remains unverified.
+
 ### Evaluation can force the manager; Codex manages only there.
 
 - `map` keeps a module written as a directory with one trailing slash (`tests/` becomes `tests`) instead of dropping it as `invalid_path`, and drops a module path that names no file or directory at HEAD (`missing_path`). The brief now says a module path names one existing file or directory. Seen in H1: two of three Sonnet maps lost six of seven modules this way.
