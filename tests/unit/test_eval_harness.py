@@ -670,28 +670,24 @@ class EvalOrcexeIntegrationTests(unittest.TestCase):
                                     "l2_findings": None, "worktree": None,
                                     "error": None, "lane_basis": ["generated-T2:risky:"]})
 
-    def test_malformed_manager_reply_is_retried_once_per_call(self):
+    def test_malformed_manager_reply_is_not_retried_by_the_harness(self):
+        # orcexe makes its own single corrective manager call; a harness retry would double it.
         directory = self.directory / "retry"
         directory.mkdir()
         repo = directory / "repo"
         repo.mkdir()
         env = HARNESS._isolated_env(directory)
         self.with_observations = False
-        failures = {"map": 1, "--goal": 1}
         seen = []
 
-        def flaky(repo_arg, env_arg, *arguments, **options):
-            key = "map" if arguments[0] == "map" else arguments[1]
-            seen.append(key)
-            if failures.get(key):
-                failures[key] -= 1
-                return subprocess.CompletedProcess(arguments, 2, "", "not_seen: manager_output_invalid")
-            return self.fake_child(repo_arg, env_arg, *arguments)
+        def invalid(repo_arg, env_arg, *arguments, **options):
+            seen.append(arguments[0])
+            return subprocess.CompletedProcess(arguments, 2, "", "not_seen: manager_output_invalid")
 
-        self.child.side_effect = flaky
-        HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "codex", env)
-        self.assertEqual(seen[:2], ["map", "map"])
-        self.assertGreaterEqual(seen.count("--goal"), 2)
+        self.child.side_effect = invalid
+        with self.assertRaises(subprocess.CalledProcessError):
+            HARNESS.invoke_orcexe(repo, {"goal": "offline goal"}, "codex", env)
+        self.assertEqual(seen, ["map"])
 
     def test_executor_is_forced_through_environment_with_call_timeout(self):
         directory = self.directory / "forced"

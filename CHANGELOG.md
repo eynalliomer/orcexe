@@ -1,5 +1,9 @@
 ## Unreleased
 
+### An invalid manager reply gets one corrective call.
+
+- `map` and `plan` no longer lose the whole result when the manager's reply fails the closed schema or bounds (`manager_output_invalid`). They make exactly one more manager call with the same tool, model, effort, profile, sanitized copy and run receipts; its brief is the original brief plus a short section stating only the validator's finding (field path, size and limit, e.g. "`tasks[2].done[0]` is 375 characters long; the limit is 300") and asking for the complete JSON again. The rejected reply is never sent back, since it is untrusted. A valid first reply still makes one call; a second invalid reply fails as before with its own detail and exit code. Seen in H2 (2026-12-11): one 375-character done item discarded a Claude Opus plan, and the harness's same-brief retry failed the same way. The evaluation harness (`eval/run_eval.py`, `eval/manager_probe.py`) drops its own retry, which would now allow four manager calls.
+
 - GeminiAdapter now probes Antigravity `agy` 1.5.29 through `models` and `usage`, reads its nested stream-json results and token usage, applies plan/sandbox profiles, and rejects silent headless permission denials; legacy `gemini` login remains unverified.
 
 ### Evaluation can force the manager; Codex manages only there.

@@ -186,11 +186,12 @@ class CallTests(unittest.TestCase):
         self.assertEqual(second.args[2:], ("codex/gpt-6.1-sol", "map", "--json"))
         self.assertEqual(second.kwargs["entry"], PROBE.ENTRY)
 
-    def test_one_retry_for_invalid_manager_output(self):
+    def test_invalid_manager_output_is_not_retried_by_the_probe(self):
+        # orcexe makes its own single corrective manager call; a probe retry would double it.
         bad = subprocess.CompletedProcess([], 2, "", "not_seen: manager_output_invalid\n")
         with mock.patch.object(PROBE.run_eval, "_orcexe", return_value=bad) as run:
-            PROBE._call(Path("r"), {}, 5, "default", "map")
-        self.assertEqual(run.call_count, 2)
+            self.assertIs(PROBE._call(Path("r"), {}, 5, "default", "map"), bad)
+        self.assertEqual(run.call_count, 1)
 
 
 class ArgumentTests(unittest.TestCase):

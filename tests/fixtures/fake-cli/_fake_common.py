@@ -99,6 +99,11 @@ def read_stream(path):
     replacement = os.environ.get("ORCEXE_FAKE_FINAL_TEXT_FILE")
     if replacement and path.name in ("claude-success.jsonl", "codex-success.jsonl"):
         text = Path(replacement).read_text(encoding="utf-8")
+        # Optional queued reply: "<file>.next" replaces the file once it has been read,
+        # so a test can give a first and a second manager reply.
+        queued = Path(replacement + ".next")
+        if queued.exists():
+            queued.replace(replacement)
         for event in events:
             if event.get("type") == "assistant":
                 event["message"]["content"] = [{"type": "text", "text": text}]

@@ -163,15 +163,14 @@ ENTRY = Path(__file__).resolve().parent / "manager_entry.py"
 
 
 def _call(repo, env, timeout, manager, *arguments):
-    """map/plan with the default manager, or the candidate set in-process by manager_entry.py."""
-    def once():
-        if manager == "default":
-            return run_eval._orcexe(repo, env, *arguments, timeout=timeout)
-        return run_eval._orcexe(repo, env, manager, *arguments, timeout=timeout, entry=ENTRY)
-    completed = once()
-    if completed.returncode != 0 and "manager_output_invalid" in (completed.stderr or ""):
-        completed = once()
-    return completed
+    """map/plan with the default manager, or the candidate set in-process by manager_entry.py.
+
+    No retry here: orcexe itself makes one corrective manager call after an invalid reply,
+    so a harness retry would allow up to four manager calls per measurement.
+    """
+    if manager == "default":
+        return run_eval._orcexe(repo, env, *arguments, timeout=timeout)
+    return run_eval._orcexe(repo, env, manager, *arguments, timeout=timeout, entry=ENTRY)
 
 
 def _keep_raw(env, artifact):

@@ -1050,7 +1050,19 @@ def _plan_command(args):
             if gitutil.head(repo) != head:
                 raise ValueError('head_moved')
             failure, step = 'manager_output_invalid', 'parse_manager'
-            tasks = clean_tasks(parse_manager(final)['tasks'], clean)
+            try:
+                parsed = parse_manager(final)
+            except mapping.ManagerOutputInvalid as error:
+                # Exactly one corrective call; its brief adds only the validator detail.
+                failure, step = 'manager_unavailable: failed', 'manager_run'
+                final, _ = mapping.manager_run(repo, main, head, resolver,
+                                               mapping.correction_brief(brief, error), selection, adapters)
+                failure, step = 'internal_error', 'head_check'
+                if gitutil.head(repo) != head:
+                    raise ValueError('head_moved')
+                failure, step = 'manager_output_invalid', 'parse_manager'
+                parsed = parse_manager(final)
+            tasks = clean_tasks(parsed['tasks'], clean)
             failure, step = 'plan_rejected', 'checks'
             directories = globs.directory_keys([p for t in tasks for p in t['files']['allow']], repo)
             violations = checks(tasks, directories, test_paths=False)

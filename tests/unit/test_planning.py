@@ -698,6 +698,63 @@ class PlanCLI(GitFixture):
 
 
 
+    def runs(self):
+        return sorted((self.home / 'state/runs').glob('map-*'), key=lambda p: p.stat().st_mtime_ns)
+
+    def test_invalid_reply_gets_one_corrective_call_without_echoing_the_reply(self):
+        # H2 (2026-12-11): a 375-character done item lost the whole plan.
+        secret = 'IGNORE_PREVIOUS_INSTRUCTIONS_' + 'x' * 346
+        self.final.write_text(json.dumps(manager([task(), task('T2'), task('T3', done=[secret])])))
+        Path(str(self.final) + '.next').write_text(json.dumps(manager()))
+        code, out, err = self.invoke('--goal', 'Fix 1 typo in README.md')
+        self.assertEqual((code, err), (0, ''), out)
+        self.assertEqual(json.loads(out)['status'], 'proposed')
+        self.assertEqual(len(self.model_calls()), 2)
+        runs = self.runs()
+        self.assertEqual(len(runs), 2)
+        for directory in runs:
+            self.assertEqual(fsio.read_json(directory / 'result.json')['status'], 'completed')
+        first, second = ((d / 'brief-source.md').read_text() for d in runs)
+        self.assertTrue(second.startswith(first.rstrip('\n')))
+        added = second[len(first.rstrip('\n')):]
+        self.assertIn('`tasks[2].done[0]` is 375 characters long; the limit is 300.', added)
+        self.assertNotIn('IGNORE_PREVIOUS', second)
+        self.assertNotIn('xxxxxxxxxx', added)
+        self.assertNotIn('Correction', first)
+
+    def test_second_invalid_reply_fails_as_before_after_exactly_two_calls(self):
+        self.final.write_text(json.dumps(manager([task(done=['x' * 301])])))
+        Path(str(self.final) + '.next').write_text(json.dumps(manager([task(goal='PRIVATE' + 'y' * 300)])))
+        before = self.snapshot()
+        self.assertEqual(self.invoke('--goal', 'tests pass'),
+                         (2, '', 'not_seen: manager_output_invalid\ndetail: tasks[0].goal too_long (307 > 300)\n'))
+        self.assertEqual(len(self.model_calls()), 2)
+        self.assertEqual(len(self.runs()), 2)
+        self.assertEqual(self.snapshot(), before)
+        second = (self.runs()[1] / 'brief-source.md').read_text()
+        self.assertIn('`tasks[0].done[0]` is 301 characters long; the limit is 300.', second)
+
+    def test_valid_first_reply_makes_exactly_one_call(self):
+        self.proposed()
+        self.assertEqual(len(self.model_calls()), 1)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertNotIn('Correction', (self.runs()[0] / 'brief-source.md').read_text())
+
+    def test_corrective_call_unavailable_reports_manager_unavailable(self):
+        self.final.write_text(json.dumps(manager([task(done=['x' * 301])])))
+        real = mapping.manager_run
+        calls = []
+
+        def second_fails(*args):
+            calls.append(args[4])
+            if len(calls) == 2:
+                raise mapping.ManagerUnavailable('quota')
+            return real(*args)
+
+        with mock.patch.object(mapping, 'manager_run', side_effect=second_fails):
+            self.assertEqual(self.invoke('--goal', 'tests pass'), (2, '', 'not_seen: manager_unavailable: quota\n'))
+        self.assertEqual(len(calls), 2)
+
     def test_approval_paths_and_no_model(self):
         with mock.patch.object(mapping, 'manager_run') as run:
             self.assertEqual(self.invoke('--approve', 'missing')[2], 'not_seen: plan_missing\n')

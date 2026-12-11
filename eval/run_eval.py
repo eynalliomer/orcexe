@@ -99,12 +99,8 @@ def invoke_orcexe(repo, task, executor, env, timeout=ORCEXE_TIMEOUT_S, entry=Non
     env = dict(env, ORCEXE_EXECUTOR=EXECUTOR_ENV[executor])
 
     def _orcexe_call(*arguments):
-        call = (*entry_args, *arguments)
-        completed = _orcexe(repo, env, *call, timeout=timeout, entry=entry)
-        if completed.returncode != 0 and "manager_output_invalid" in (completed.stderr or ""):
-            # One retry for a malformed model reply (seen on map and plan).
-            completed = _orcexe(repo, env, *call, timeout=timeout, entry=entry)
-        return completed
+        # No harness retry: map and plan make one corrective manager call themselves.
+        return _orcexe(repo, env, *entry_args, *arguments, timeout=timeout, entry=entry)
 
     _orcexe_call("map", "--json").check_returncode()
     answered = set()

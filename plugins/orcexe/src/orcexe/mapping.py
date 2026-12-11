@@ -45,10 +45,40 @@ class ManagerOutputInvalid(ValueError):
     """Location/rule are validator-owned; never include rejected model content."""
 
     def __init__(self, location, rule, actual=None, limit=None):
+        self.location, self.rule, self.actual, self.limit = location, rule, actual, limit
         self.detail = location + ' ' + rule
         if actual is not None:
             self.detail += ' ({} > {})'.format(actual, limit)
         super().__init__('manager_output_invalid')
+
+
+_LOCATION = re.compile(r'[A-Za-z0-9_$.\[\]]{1,200}')
+_UNITS = {'too_long': 'is {actual} {unit} long', 'too_many': 'has {actual} items',
+          'too_many_words': 'has {actual} words'}
+
+
+def correction_brief(brief, error):
+    """The brief for the single corrective manager call after ManagerOutputInvalid.
+
+    Only validator-owned fields are appended (location built from the closed contract,
+    a closed rule name, integers); the rejected reply is never echoed back, since it is
+    untrusted and may carry injected instructions or repository content.
+    """
+    location = error.location if _LOCATION.fullmatch(error.location or '') else '$'
+    rule = error.rule if re.fullmatch(r'[a-z_]{1,40}', error.rule or '') else 'invalid'
+    if (rule in _UNITS and isinstance(error.actual, int) and isinstance(error.limit, int)
+            and not isinstance(error.actual, bool) and not isinstance(error.limit, bool)):
+        unit = 'bytes' if location == 'output' else 'characters'
+        problem = '`{}` {}; the limit is {}.'.format(
+            location, _UNITS[rule].format(actual=error.actual, unit=unit), error.limit)
+    else:
+        problem = '`{}` failed the check `{}`.'.format(location, rule)
+    return (brief.rstrip('\n') + '\n\n## Correction: the previous reply was rejected\n\n'
+            'orcexe validated your previous reply and rejected it: ' + problem + '\n'
+            'Only the first problem found is named; check every limit in this brief. Write the '
+            'complete JSON object again from the start, in the same output format, with every '
+            'field within its limit (shorten text rather than drop required content). '
+            'This is the last attempt.\n')
 
 
 def report_failure(error, failure, step, expected=()):
@@ -840,7 +870,19 @@ def _map_command(args):
             raise ValueError('head_moved')
         failure, step = 'manager_output_invalid', 'parse_manager'
         if not no_change:
-            manager = parse_manager(final)
+            try:
+                manager = parse_manager(final)
+            except ManagerOutputInvalid as error:
+                # Exactly one corrective call (same selection, copy rules and receipts);
+                # a second invalid reply fails as before with its own detail.
+                failure, step = 'manager_unavailable', 'manager_run'
+                final, metadata = manager_run(repo, main, head, resolver, correction_brief(brief, error),
+                                              selection, adapters)
+                failure, step = 'internal_error', 'head_check'
+                if gitutil.head(repo) != head:
+                    raise ValueError('head_moved')
+                failure, step = 'manager_output_invalid', 'parse_manager'
+                manager = parse_manager(final)
         proposed = manager
         if update['mode'] == 'incremental':
             manager = map_update.merge(previous, manager)

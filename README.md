@@ -399,7 +399,8 @@ return the conventional `128 + signal` exit code.
 `orcexe plan [--repo PATH] --goal TEXT [--json]` recomputes the current goal's
 question form from a project map at HEAD. Unanswered questions save `form.json`
 and stop before any tool probe or model call; use `answer` and rerun the goal.
-Once answered, one Claude-only read-only manager run uses the same isolated copy,
+Once answered, one Claude-only read-only manager run (two after an invalid reply; see
+below) uses the same isolated copy,
 state-directory receipts, budgets and cancellation cleanup as `map`.
 
 The strict `orcexe.manager.plan.v1` output supplies tasks with IDs, goals,
@@ -410,6 +411,13 @@ items is at most 300 characters, and each glob is at most 200. Optional task
 `plan.json` and `plan.md`. Both manager briefs declare their validation limits.
 Invalid manager output adds a content-free diagnostic such as
 `detail: tasks[0].goal too_long (1385 > 300)` after `not_seen: manager_output_invalid`.
+Before failing, `map` and `plan` make exactly one corrective manager call with the
+same selection, copy rules and run receipts (so a run directory per call): its
+brief is the original brief plus a short section naming the validator's finding,
+e.g. `` `tasks[2].done[0]` is 375 characters long; the limit is 300.``, and asking
+for the complete JSON again within the limits. The rejected reply is never echoed
+back. A valid first reply makes one call; if the second reply is also invalid the
+command fails as above with the second reply's detail. No further calls are made.
 The CLI rejects empty done criteria, duplicate IDs, unknown dependencies, cycles,
 size L, more than 12 tasks, zero tasks, invalid globs and unordered parallel tasks
 whose allowed paths can overlap, including paths that do not yet exist. Rejection
@@ -635,7 +643,7 @@ SIGINT/SIGTERM return `128 + signal` after cleanup.
 | `gitlink_tree` | 2 | The tree contains unsupported submodules. |
 | `head_moved` | 2 | HEAD changed while observations were being collected. |
 | `internal_error` | 70 | Internal computation failed; inspect the reported step. |
-| `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds. |
+| `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds, also after the one corrective call. |
 | `manager_unavailable: auth` | 2 | Manager failed: auth. |
 | `manager_unavailable: failed` | 2 | Manager failed: failed. |
 | `manager_unavailable: no_route` | 2 | Manager failed: no_route. |
@@ -1349,7 +1357,7 @@ account's included minutes. Drop macOS/Windows from the matrix in
 | `gitlink_tree` | 2 | The tree contains unsupported submodules. |
 | `head_moved` | 2 | HEAD changed while observations were being collected. |
 | `internal_error` | 70 | Internal computation failed; inspect the reported step. |
-| `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds. |
+| `manager_output_invalid` | 2 | Manager output failed the closed schema or bounds, also after the one corrective call. |
 | `manager_tool_not_read_only` | 2 | Only Claude with the manager profile is allowed (Codex only as the evaluation manager). |
 | `manager_unavailable` | 2 | The manager could not complete. |
 | `manager_unavailable: auth` | 2 | Manager failed: auth. |
