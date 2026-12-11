@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Slop scan recognises a placeholder constant under a TODO marker.
+
+- A function whose body is only a placeholder constant (`return 0`, `''`, `[]`, `{}`, `false`, a number) and carries a TODO/FIXME "implement" or "stub" marker is now reported as `stub` (`todo_body`) in Python, JavaScript and TypeScript. Without the marker the constant is treated as real code. Found by the new H9 measurement (`eval/slop_probe.py`), which missed this form in both languages.
+
 ### The planner is told what each lane means.
 
 - The plan brief now defines fast, standard and risky, says that touching a file that stores data is not risky by itself, and asks that notes not describe file deletion, cleanup commands, git operations or network calls unless the task needs them (the CLI treats those words as risky). The CLI classifier is unchanged and can still raise any lane. Measured on f2-cli tasks (12 runs, Codex and Claude): acceptance 10/17 → 12/12, runs with a risky task 6/17 → 3/12, none blocked.

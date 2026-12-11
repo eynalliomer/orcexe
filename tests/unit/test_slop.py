@@ -321,6 +321,71 @@ consume(/** TODO: implement this */ () => { return; });
                          [(path, line, 'todo_body') for path in ('a.js', 'a.ts')
                           for line in (2, 7, 12, 18, 21, 25, 26)])
 
+    def test_placeholder_constant_under_todo_marker_is_a_stub(self):
+        # H9 (eval/slop_probe.py): "TODO implement" + a lone placeholder constant
+        # was missed in both languages; without the marker the constant is real.
+        js = """function count() {
+  // TODO: implement the real count
+  return 0;
+}
+function label() {
+  // TODO: implement labels
+  return '';
+}
+function list() {
+  /* TODO: implement */
+  return [];
+}
+function negative() {
+  // TODO: implement
+  return -1;
+}
+function version() {
+  return 1;
+}
+function templated() {
+  // TODO: implement
+  return `${prefix}`;
+}
+function computed() {
+  // TODO: implement caching
+  return items.length;
+}
+"""
+        py = """def count():
+    # TODO: implement the real count
+    return 0
+
+
+def flags():
+    # TODO: implement flags
+    return {}
+
+
+def disabled():
+    # TODO: implement
+    return False
+
+
+def version():
+    return 1
+
+
+def computed(items):
+    # TODO: implement caching
+    return len(items)
+
+
+def filled():
+    # TODO: implement
+    return [1]
+"""
+        self.commit({'a.js': js, 'a.ts': js, 'mod.py': py})
+        stubs = sorted((v['path'], v['line'], v['signal']) for v in self.findings('stub'))
+        self.assertEqual(stubs, sorted(
+            [(path, line, 'todo_body') for path in ('a.js', 'a.ts') for line in (3, 7, 11, 15)]
+            + [('mod.py', line, 'todo_body') for line in (3, 8, 13)]))
+
     def test_js_ts_documentation_ownership_and_exclusions(self):
         source = '''/** Implementation is not implemented yet; this is a stub. */
 function prose() {}

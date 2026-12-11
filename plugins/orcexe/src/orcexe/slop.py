@@ -628,6 +628,10 @@ def _python(path, text, add, helpers=None):
                             or isinstance(v, ast.Return) and (v.value is None
                                 or isinstance(v.value, ast.Constant) and v.value.value is None)
                             for v in statements)
+                # A lone placeholder constant (0, '', [], {}, False) under a
+                # TODO-implement marker is the same unfinished body.
+                empty = empty or (len(statements) == 1 and isinstance(statements[0], ast.Return)
+                                  and _py_placeholder(statements[0].value))
                 marker = TODO.search(documentation or '') or any(
                     node.lineno <= line <= getattr(node, 'end_lineno', node.lineno)
                     and TODO.search(value) for line, value in comments)
@@ -1000,6 +1004,31 @@ class _JavascriptAssertions:
         return assertions
 
 
+def _js_placeholder_return(body):
+    values = [t for t in body if t[1] != ';']
+    if len(values) < 2 or values[0][:2] != ('code', 'return'):
+        return False
+    rest = values[1:]
+    if len(rest) == 1:
+        kind, raw = rest[0][0], rest[0][1]
+        return (kind == 'literal' and raw[:1] in ('"', "'", '`') and '${' not in raw
+                or kind == 'code' and (raw in ('true', 'false') or re.fullmatch(_NUMBER, raw) is not None))
+    if len(rest) == 2 and all(t[0] == 'code' for t in rest):
+        pair = [t[1] for t in rest]
+        return (pair in (['[', ']'], ['{', '}'])
+                or pair[0] == '-' and re.fullmatch(_NUMBER, pair[1]) is not None)
+    return False
+
+
+def _py_placeholder(value):
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
+        value = value.operand
+    if isinstance(value, ast.Constant):
+        return isinstance(value.value, (bool, int, float, str, bytes)) or value.value is None
+    return isinstance(value, (ast.List, ast.Tuple, ast.Dict, ast.Set)) and not (
+        value.keys if isinstance(value, ast.Dict) else value.elts)
+
+
 def _javascript(path, text, add, helpers=None):
     suffix = PurePosixPath(path).suffix.lower()
     code, comments, tokens = _lex(text, suffix)
@@ -1059,6 +1088,9 @@ def _javascript(path, text, add, helpers=None):
         values = [t[1] for t in body if t[1] != ';']
         empty = all(t[0] == 'code' for t in body) and values in (
             [], ['.', '.', '.'], ['return'], ['return', 'null'], ['return', 'undefined'])
+        # A lone placeholder constant (0, '', [], {}, false) under a TODO-implement
+        # marker is the same unfinished body; without the marker it is legitimate.
+        empty = empty or _js_placeholder_return(body)
         marker = any(TODO.search(raw) and (
             token[2] < start < tokens[end][2]
             or raw.startswith('/**') and start + len(raw) <= declaration

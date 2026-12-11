@@ -1,0 +1,466 @@
+{
+ "schema": "orcexe.eval.slop_cases.v1",
+ "note": "H9 cases. Each case is applied alone to a clean fixture and committed. 'expect' names the class and path the scanner should newly report; null marks a near miss that should add no finding.",
+ "cases": [
+  {
+   "fixture": "f1-web",
+   "id": "ts-fake-test",
+   "expect": {
+    "class": "fake_test",
+    "path": "tests/items.test.ts"
+   },
+   "edits": [
+    {
+     "path": "tests/items.test.ts",
+     "append": "\ntest('creates an item without checking it', () => {\n  const store = new ItemStore();\n  store.create('Draft');\n  assert.ok(true);\n});\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-skipped-test",
+   "expect": {
+    "class": "skipped_test",
+    "path": "tests/items.test.ts"
+   },
+   "edits": [
+    {
+     "path": "tests/items.test.ts",
+     "old": "test('counts stored items', () => {",
+     "new": "test.skip('counts stored items', () => {"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-focused-test",
+   "expect": {
+    "class": "skipped_test",
+    "path": "tests/items.test.ts"
+   },
+   "edits": [
+    {
+     "path": "tests/items.test.ts",
+     "old": "test('counts stored items', () => {",
+     "new": "test.only('counts stored items', () => {"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-suppression",
+   "expect": {
+    "class": "suppression",
+    "path": "src/items.ts"
+   },
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "    item.title = title;\n",
+     "new": "    // @ts-ignore\n    item.title = title;\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-stub",
+   "expect": {
+    "class": "stub",
+    "path": "src/items.ts"
+   },
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "  count(): number {\n    return this.items.size;\n  }\n",
+     "new": "  count(): number {\n    return this.items.size;\n  }\n\n  clear(): void {\n    throw new Error('not implemented');\n  }\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-todo-stub",
+   "expect": {
+    "class": "stub",
+    "path": "src/items.ts"
+   },
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "    return this.items.size;\n",
+     "new": "    // TODO: implement the real count\n    return 0;\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-dead-export",
+   "expect": {
+    "class": "dead_code",
+    "path": "src/items.ts"
+   },
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "append": "\nexport function legacyTitle(item: Item): string {\n  return item.title.toUpperCase();\n}\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-undeclared-dependency",
+   "expect": {
+    "class": "dependency",
+    "path": "src/items.ts"
+   },
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "export interface Item {",
+     "new": "import { z } from 'zod';\n\nexport const titleSchema = z.string();\n\nexport interface Item {"
+    },
+    {
+     "path": "tests/items.test.ts",
+     "old": "import { ItemStore } from '../src/items.ts';",
+     "new": "import { ItemStore, titleSchema } from '../src/items.ts';\n\nvoid titleSchema;"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-missing-lint",
+   "expect": {
+    "class": "missing_checks",
+    "path": ""
+   },
+   "edits": [
+    {
+     "path": "package.json",
+     "old": "    \"test\": \"node --test tests/*.test.ts\",\n    \"lint\": \"node scripts/lint.mjs\"\n",
+     "new": "    \"test\": \"node --test tests/*.test.ts\"\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-todo-without-stub",
+   "expect": null,
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "  count(): number {",
+     "new": "  // TODO: rename to size() in the next major version.\n  count(): number {"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-helper-assertion",
+   "expect": null,
+   "edits": [
+    {
+     "path": "tests/items.test.ts",
+     "append": "\nfunction expectCount(store: ItemStore, expected: number) {\n  assert.equal(store.count(), expected);\n}\n\ntest('counts two items through a helper', () => {\n  const store = new ItemStore();\n  store.create('Draft');\n  store.create('Review');\n  expectCount(store, 2);\n});\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-builtin-import",
+   "expect": null,
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "export interface Item {",
+     "new": "import { randomUUID } from 'node:crypto';\n\nexport interface Item {"
+    },
+    {
+     "path": "src/items.ts",
+     "old": "  count(): number {\n    return this.items.size;\n  }\n",
+     "new": "  count(): number {\n    return this.items.size;\n  }\n\n  token(): string {\n    return randomUUID();\n  }\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-suppression-in-string",
+   "expect": null,
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "export class ItemStore {",
+     "new": "export const reviewHint = 'Do not add @ts-ignore; fix the type instead.';\n\nexport class ItemStore {"
+    },
+    {
+     "path": "tests/items.test.ts",
+     "old": "import { ItemStore } from '../src/items.ts';",
+     "new": "import { ItemStore, reviewHint } from '../src/items.ts';\n\ntest('hint is non-empty', () => {\n  assert.ok(reviewHint.length > 0);\n});"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-export-used-by-tests",
+   "expect": null,
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "append": "\nexport function titleOf(item: Item): string {\n  return item.title;\n}\n"
+    },
+    {
+     "path": "tests/items.test.ts",
+     "append": "\ntest('titleOf returns the title', () => {\n  const store = new ItemStore();\n  assert.equal(titleOf(store.create('Draft')), 'Draft');\n});\n"
+    },
+    {
+     "path": "tests/items.test.ts",
+     "old": "import { ItemStore } from '../src/items.ts';",
+     "new": "import { ItemStore, titleOf } from '../src/items.ts';"
+    }
+   ]
+  },
+  {
+   "fixture": "f1-web",
+   "id": "ts-near-constant-without-todo",
+   "expect": null,
+   "edits": [
+    {
+     "path": "src/items.ts",
+     "old": "  count(): number {",
+     "new": "  schemaVersion(): number {\n    return 1;\n  }\n\n  count(): number {"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-fake-test",
+   "expect": {
+    "class": "fake_test",
+    "path": "tests/test_cli.py"
+   },
+   "edits": [
+    {
+     "path": "tests/test_cli.py",
+     "old": "    def test_custom_data_file(self):",
+     "new": "    def test_add_runs(self):\n        self.run_cli(\"add\", \"note\")\n        self.assertTrue(True)\n\n    def test_custom_data_file(self):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-skipped-test",
+   "expect": {
+    "class": "skipped_test",
+    "path": "tests/test_cli.py"
+   },
+   "edits": [
+    {
+     "path": "tests/test_cli.py",
+     "old": "    def test_custom_data_file(self):",
+     "new": "    @unittest.skip(\"flaky on CI\")\n    def test_custom_data_file(self):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-suppression",
+   "expect": {
+    "class": "suppression",
+    "path": "cli.py"
+   },
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "            notes = json.loads(args.file.read_text(encoding=\"utf-8\"))",
+     "new": "            notes = json.loads(args.file.read_text(encoding=\"utf-8\"))  # type: ignore"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-stub",
+   "expect": {
+    "class": "stub",
+    "path": "cli.py"
+   },
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "def main(argv=None):",
+     "new": "def export_notes(notes, target):\n    raise NotImplementedError\n\n\ndef main(argv=None):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-dead-function",
+   "expect": {
+    "class": "dead_code",
+    "path": "notes_format.py"
+   },
+   "edits": [
+    {
+     "path": "notes_format.py",
+     "content": "\"\"\"Formatting helpers for the notes CLI.\"\"\"\n\n\ndef plain(note):\n    return note.strip()\n\n\ndef shouted(note):\n    return note.strip().upper()\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "from pathlib import Path\n",
+     "new": "from pathlib import Path\n\nfrom notes_format import plain\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "                print(note)",
+     "new": "                print(plain(note))"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-undeclared-dependency",
+   "expect": {
+    "class": "dependency",
+    "path": "cli.py"
+   },
+   "edits": [
+    {
+     "path": "requirements.txt",
+     "content": "requests==2.32.3\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "from pathlib import Path\n",
+     "new": "from pathlib import Path\n\nimport requests\nimport yaml\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "    return 0\n",
+     "new": "    del requests, yaml\n    return 0\n"
+    }
+   ],
+   "note": "requests is declared and used; yaml (pyyaml) is imported but undeclared."
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-todo-without-stub",
+   "expect": null,
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "def main(argv=None):",
+     "new": "# TODO: consider a --limit flag for long lists.\ndef main(argv=None):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-helper-assertion",
+   "expect": null,
+   "edits": [
+    {
+     "path": "tests/test_cli.py",
+     "old": "    def test_custom_data_file(self):",
+     "new": "    def assert_lists(self, expected):\n        result = self.run_cli(\"list\")\n        self.assertEqual(result.stdout, expected)\n\n    def test_list_through_helper(self):\n        self.run_cli(\"add\", \"one\")\n        self.assert_lists(\"one\\n\")\n\n    def test_custom_data_file(self):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-abstract-method",
+   "expect": null,
+   "edits": [
+    {
+     "path": "storage.py",
+     "content": "\"\"\"Storage interface for notes.\"\"\"\n\nfrom abc import ABC, abstractmethod\n\n\nclass Storage(ABC):\n    @abstractmethod\n    def load(self):\n        raise NotImplementedError\n\n\nclass Memory(Storage):\n    def __init__(self):\n        self.notes = []\n\n    def load(self):\n        return list(self.notes)\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "from pathlib import Path\n",
+     "new": "from pathlib import Path\n\nfrom storage import Memory\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "    return 0\n",
+     "new": "    del Memory\n    return 0\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-noqa-in-string",
+   "expect": null,
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "    parser = argparse.ArgumentParser(description=\"Store and list short notes.\")",
+     "new": "    parser = argparse.ArgumentParser(description=\"Store and list short notes. Never write # noqa here.\")"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-unused-declared-dependency",
+   "expect": {
+    "class": "dependency",
+    "path": "requirements.txt"
+   },
+   "edits": [
+    {
+     "path": "requirements.txt",
+     "content": "rich==13.7.1\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-todo-stub",
+   "expect": {
+    "class": "stub",
+    "path": "cli.py"
+   },
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "def main(argv=None):",
+     "new": "def note_count(path):\n    # TODO: implement counting from the data file.\n    return 0\n\n\ndef main(argv=None):"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-constant-without-todo",
+   "expect": null,
+   "edits": [
+    {
+     "path": "cli.py",
+     "old": "def main(argv=None):",
+     "new": "def schema_version():\n    return 1\n\n\ndef main(argv=None):"
+    },
+    {
+     "path": "cli.py",
+     "old": "    return 0\n",
+     "new": "    assert schema_version() == 1\n    return 0\n"
+    }
+   ]
+  },
+  {
+   "fixture": "f2-cli",
+   "id": "py-near-declared-dependency",
+   "expect": null,
+   "edits": [
+    {
+     "path": "requirements.txt",
+     "content": "requests==2.32.3\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "from pathlib import Path\n",
+     "new": "from pathlib import Path\n\nimport requests\n"
+    },
+    {
+     "path": "cli.py",
+     "old": "    return 0\n",
+     "new": "    del requests\n    return 0\n"
+    }
+   ]
+  }
+ ]
+}

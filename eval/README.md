@@ -34,3 +34,17 @@ Tohum yaması denetlenecek **değişikliktir**: fixture taban commit, tohum üst
 `caught`: hata tohumunda tohumlanmış dosyada P0/P1 bulgu; `false_alarm`: temiz tohumda herhangi bir
 P0/P1. Sonuç `eval/results/audit-YYYY-MM-DD.jsonl`. Her iki betik de koşudan sonra Codex'in
 geçici dizinler için `~/.codex/config.toml`'a yazdığı güven kayıtlarını siler.
+
+## H9 — slop tarayıcı ölçümü (modelsiz)
+
+```bash
+PYTHONPATH=plugins/orcexe/src python3 eval/slop_probe.py [--case ID ...]
+```
+
+Vakalar `eval/seeded/slop/cases.json` içinde: her vaka temiz bir fixture'a **tek başına** uygulanan
+küçük düzenlemelerdir (`old`/`new`, `append` ya da yeni dosya `content`). Tarayıcı tabanda ve tohumlu
+commit'te koşar; yalnız tohumun **eklediği** bulgular sayılır. `hit`: beklenen sınıf beklenen dosyada
+yeni çıktı; `false_alarm`: başka her yeni bulgu (yakın kaçış vakasında, `expect: null`, herhangi bir
+yeni bulgu). Tavsiye niteliğindeki bulgular (`advisory`) ayrı tutulur ve alarm sayılmaz. Sonuç
+`eval/results/slop-YYYY-MM-DD.jsonl`. Model, kota ve ağ kullanmaz; bu yüzden
+`tests/unit/test_eval_slop_probe.py` bütün vakaları her test koşusunda yeniden ölçer.
