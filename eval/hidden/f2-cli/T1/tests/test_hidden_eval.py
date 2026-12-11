@@ -27,7 +27,7 @@ class HiddenRemoveTests(unittest.TestCase):
         return json.loads(self.data.read_text(encoding="utf-8"))
 
     def test_remove_first_middle_and_last_preserves_order(self):
-        for position, expected in (("1", ["b", "a", "c"]), ("2", ["a", "a", "c"]), ("4", ["a", "b", "a"])):
+        for position, expected in (("1", ["b", "a", "c"]), ("2", ["a", "a", "c"]), ("3", ["a", "b", "c"]), ("4", ["a", "b", "a"])):
             with self.subTest(position=position):
                 self.store(["a", "b", "a", "c"])
                 result = self.run_cli("remove", position)

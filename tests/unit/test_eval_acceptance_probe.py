@@ -102,6 +102,20 @@ class MutantTests(unittest.TestCase):
                             tree, ["python3", "-m", "unittest", "tests.test_hidden_eval"], None)
                         self.assertTrue(passed, failures)
 
+    def test_hidden_acceptance_passes_both_references_and_kills_all_but_declared_misses(self):
+        # H3 accepts executor work with these hidden tests; a surviving mutant is a wrong
+        # implementation they would accept. Misses are allowed only where the spec is silent.
+        for task_id, case in CATALOG.items():
+            with self.subTest(task=task_id), tempfile.TemporaryDirectory() as raw:
+                files = {k: v for k, v in good_files(case).items() if k == "tests/test_cli.py"}
+                files["tests/test_hidden_eval.py"] = (
+                    EVAL / "hidden" / FIXTURE / task_id / "tests" / "test_hidden_eval.py").read_bytes()
+                outcome = PROBE.evaluate(FIXTURE_PATH, case, TASKS[task_id]["acceptance"]["argv"], files, raw)
+                self.assertEqual((outcome["red_first"], outcome["references_passed"]), (True, [True, True]),
+                                 outcome["reference_failures"])
+                self.assertEqual(outcome["survivors"], sorted(case["hidden_misses"]))
+                self.assertTrue(all(case["hidden_misses"].values()), "each miss needs a reason")
+
     def test_known_good_tests_are_red_first_pass_the_reference_and_kill_every_mutant(self):
         for task_id, case in CATALOG.items():
             with self.subTest(task=task_id), tempfile.TemporaryDirectory() as raw:

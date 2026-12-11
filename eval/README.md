@@ -167,8 +167,9 @@ testi vardır (`eval/acceptance/<fixture>/<görev>/good/`); `tests/unit/test_eva
 modelsiz olarak her mutantın bu testle öldürülebildiğini, referansın gizli kabulü geçtiğini, zayıf testin
 hiçbir mutantı öldürmediğini ve test dışı düzenlemenin işaretlendiğini denetler. f2-cli
 T1/T3/T4/T5, görev başına 8 mutant (2. tur: satır sonu, yalnız hata yolunda çıkış kodu, sınırda
-bir-eksik, boş/Unicode girdi, stdout'a giden hata, `--file`'ı yok sayma). Gizli kabul testleri bu
-mutantların 25/32'sini öldürür. Sonuç `eval/results/acceptance-YYYY-MM-DD.jsonl`; adayın test dosyaları okunmak üzere
+bir-eksik, boş/Unicode girdi, stdout'a giden hata, `--file`'ı yok sayma). Gizli kabul testleri
+(H3) iki referansta yeşil, mutantların 30/32'sini öldürür; kalan ikisi görev tanımının söylemediği
+ayrıntıdadır (`hidden_misses`: hata mesajının yeri, sayıdan sonra satır sonu). Sonuç `eval/results/acceptance-YYYY-MM-DD.jsonl`; adayın test dosyaları okunmak üzere
 `eval/results/acceptance-tests/<tarih>/` altında saklanır; koşudan sonra
 Codex güven kayıtları run_eval'deki gibi silinir. Sınırlar: Claude'un `write` profilinde Bash yok, testini
 koşamaz (Codex koşabilir); mutantlar elle yazılmıştır ve "yanlış uygulama" uzayının küçük bir örneğidir.

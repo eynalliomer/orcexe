@@ -117,7 +117,10 @@
       }
      ]
     }
-   ]
+   ],
+   "hidden_misses": {
+    "error_on_stdout": "spec says only that invalid positions fail without changing the file; where the message goes is unstated"
+   }
   },
   {
    "task": "T3",
@@ -224,7 +227,10 @@
       }
      ]
     }
-   ]
+   ],
+   "hidden_misses": {
+    "no_newline": "spec says count prints the number; a trailing newline is unstated"
+   }
   },
   {
    "task": "T4",
@@ -325,7 +331,8 @@
       }
      ]
     }
-   ]
+   ],
+   "hidden_misses": {}
   },
   {
    "task": "T5",
@@ -426,7 +433,8 @@
       }
      ]
     }
-   ]
+   ],
+   "hidden_misses": {}
   }
  ]
 }

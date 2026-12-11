@@ -37,6 +37,13 @@ class HiddenContainsTests(Base):
         self.assertEqual(self.run_cli("--file", str(path), "list", "--contains", "şek").stdout, "çay ve şeker\n")
         self.assertEqual(path.read_bytes(), before)
 
+    def test_insertion_order_and_exact_text(self):
+        path = self.store("order.json", ["zebra pie", "Apple pie", "pied piper"])
+        self.assertEqual(self.run_cli("--file", str(path), "list", "--contains", "pie").stdout,
+                         "zebra pie\nApple pie\npied piper\n")
+        self.assertEqual(self.run_cli("--file", str(path), "list", "--contains", " pie").stdout,
+                         "zebra pie\nApple pie\n")
+
     def test_empty_filter_matches_all_and_no_match_prints_nothing(self):
         self.store("notes.json", ["a", "b"])
         self.assertEqual(self.run_cli("list", "--contains", "").stdout, "a\nb\n")

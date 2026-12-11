@@ -26,18 +26,23 @@ class HiddenCountTests(unittest.TestCase):
         (self.directory / "notes.json").write_text("[]", encoding="utf-8")
         self.assertEqual(self.run_cli("count").stdout.strip(), "0")
         other = self.directory / "other.json"
-        other.write_text(json.dumps(["a", "a", "b"]), encoding="utf-8")
+        other.write_text(json.dumps(["a", "a", "", " ", "b"]), encoding="utf-8")
         before = other.read_bytes()
         result = self.run_cli("--file", str(other), "count")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "3")
+        self.assertEqual(result.stdout.strip(), "5")
         self.assertEqual(other.read_bytes(), before)
 
     def test_invalid_data_still_fails(self):
-        (self.directory / "notes.json").write_text("{}", encoding="utf-8")
-        result = self.run_cli("count")
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
+        # The data file is a JSON array of strings (fixture README); anything else is invalid.
+        for contents in ("{}", '["a", 3]'):
+            with self.subTest(contents=contents):
+                data = self.directory / "notes.json"
+                data.write_text(contents, encoding="utf-8")
+                result = self.run_cli("count")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(data.read_text(encoding="utf-8"), contents)
 
 
 if __name__ == "__main__":
