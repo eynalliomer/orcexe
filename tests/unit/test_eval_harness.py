@@ -167,7 +167,9 @@ class EvalHarnessTests(unittest.TestCase):
             self.assertEqual(env["ORCEXE_LOAD_MAX"], "0")
             self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
             self.assertEqual(Path(env["GIT_CONFIG_GLOBAL"]).parent, repo.parent)
-            self.assertEqual(Path(env["GIT_CONFIG_GLOBAL"]).read_text(), "")
+            # Only automatic gc/maintenance is switched off; no identity or other setting.
+            self.assertEqual(self.git(repo, env, "config", "--global", "--list").splitlines(),
+                             ["gc.auto=0", "gc.autodetach=false", "maintenance.auto=false"])
             self.assertEqual(env["GIT_AUTHOR_EMAIL"], "eval" + chr(64) + "example.invalid")
             self.assertNotIn("GIT_DIR", env)
             self.assertNotIn("GIT_CONFIG_COUNT", env)

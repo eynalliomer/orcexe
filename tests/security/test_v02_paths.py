@@ -39,7 +39,7 @@ SPAWN_SITES = {
     'adapters/base': {'Adapter.detect', 'Adapter.run'},
     'adapters/claude_code': {'ClaudeCodeAdapter.auth_status', 'ClaudeCodeAdapter._run'},
     'adapters/cursor': {'CursorAdapter._probe', 'CursorAdapter._run'},
-    'adapters/gemini': {'GeminiAdapter._probe', 'GeminiAdapter.run'},
+    'adapters/gemini': {'GeminiAdapter._capture', 'GeminiAdapter.run'},
 }
 # caller module/function, profile; both L0 invocations must be observed separately.
 PATHS = {

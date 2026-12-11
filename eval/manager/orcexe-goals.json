@@ -10,6 +10,17 @@
    "expected_paths": ["plugins/orcexe/src/orcexe/slop.py", "plugins/orcexe/src/orcexe/cli.py", "tests/unit/test_slop.py"],
    "related_prefixes": ["plugins/orcexe/src/orcexe/slop.py", "plugins/orcexe/src/orcexe/cli.py", "tests/unit/test_slop", "tests/unit/test_cli",
                         "README.md", "CHANGELOG.md", "plugins/orcexe/skills/", "docs/"],
-   "ideal_tasks": [1, 2]}
+   "ideal_tasks": [1, 2]},
+  {"id": "G2",
+   "goal": "Expose the ledger KPIs to the user: add `orcexe ledger kpis [--task ID] [--json]`, which verifies the ledger and prints ledger.kpis() (human table by default, the JSON object with --json), and add one KPI line (task acceptance rate and gate pass rate, or not_seen) to current-state.md.",
+   "done": ["`orcexe ledger kpis --json` prints the kpis() object for a verified ledger and exits 2 with the ledger reason on a corrupt one.",
+            "`--task ID` restricts the numbers to that task id.",
+            "current-state.md shows a KPI line with the acceptance and gate pass rates.",
+            "Unit tests cover the command, the --task filter, the corrupt-ledger exit and the current-state line."],
+   "expected_paths": ["plugins/orcexe/src/orcexe/cli.py", "plugins/orcexe/src/orcexe/current_state.py", "tests/unit/test_current_state.py"],
+   "related_prefixes": ["plugins/orcexe/src/orcexe/cli.py", "plugins/orcexe/src/orcexe/current_state.py", "plugins/orcexe/src/orcexe/ledger.py",
+                        "tests/unit/test_current_state", "tests/unit/test_ledger", "tests/unit/test_cli", "README.md", "CHANGELOG.md",
+                        "plugins/orcexe/skills/", "docs/"],
+   "ideal_tasks": [2, 3]}
  ]
 }
