@@ -3,7 +3,8 @@
 #   manager: H1 map Opus 0.87 > Sonnet 0.83 > Codex 0.73; H2 plan all three close.
 #     Codex is not a product manager candidate: its read-only sandbox reads the whole disk.
 #   executor: H3 acceptance Codex 10/10, Sonnet 9/12, Cursor 9/12 (fast+standard).
-#   auditor: H5 Opus caught 6/6 with 3/6 false alarms; Codex 3/6, 0 false alarms.
+#   auditor: H5 Opus caught 6/6, Codex 3/6. The old T1 "clean" seed had real defects; on a
+#     truly clean seed (round 4) both raised 0/3 blocking findings, so Opus stays first.
 #   evaluator: H6 (non-code verifier) Sonnet, Opus, Codex all 5/5 hard, 0 false alarms.
 # Lanes and efforts without a measurement remain the decision-104 prior (VARSAYIM).
 version: 1
