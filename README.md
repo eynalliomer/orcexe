@@ -66,9 +66,13 @@ commands load come from the executor's checkout. The run uses the gate's
 environment filter, interpreter handling and limits. Because this tool, unlike the
 gate, returns output, it runs under a stricter read-restricted OS sandbox. Reads
 are limited to system and derived toolchain prefixes, the copy and scratch. Home
-directories and credential locations are never read. Other processes'
-information, arguments and signals are out of reach. Processes left behind,
-including ones that escaped the process group, are killed when the call ends. The
+directories and credential locations are never read. Under a home directory, only
+the toolchain's own files and library directories are read. No terminal device or
+shared memory is reachable. A denied path still reveals whether it exists (EPERM
+rather than ENOENT), never its content. Other processes' information, arguments and
+signals are out of reach. Processes left behind, including ones that escaped the
+process group, are frozen and killed when the call ends. On macOS, if orcexe cannot
+identify them, the tool runs nothing. The
 tool returns redacted, bounded output and allows at most 5 calls per run. Without
 a sandbox backend it runs nothing, and it never falls back to a more open profile. Its configuration is fixed before the executor starts and is kept
 outside the checkout and the brief directory. If the server cannot start, the tool

@@ -15,6 +15,12 @@
 ### Antigravity never runs with the write profile.
 Measured 2026-12-13 (agy 1.5.29, decision 041): `--sandbox` puts only the shell tool in Seatbelt. agy's `write_file`/`read_file` reached outside the workspace, including the home directory, and `search_web` reached the network. The Gemini adapter now refuses the write profile before starting agy (`blocked`, warning `agy_write_unsafe`). The review profile is unchanged (`--mode plan`). Gemini still has no route in `roles.yaml`.
 
+### Sandboxed commands can no longer move the next command's directory (gate and test tool).
+
+- A project command could delete its own checkout and put a symlink in its place. The next command in the same copy (gate project checks, L0's red-first run, the executor test tool) then ran with that directory, and with write access, wherever the link pointed. This was verified on main with scratch canaries: the second command wrote outside the copy.
+- Both sandbox profiles now deny writes to the checkout and scratch roots themselves; their contents stay writable. `isolation.run` refuses a cwd that is a symlink, or whose (device, inode) differs from what the caller recorded (`isolation.CwdChanged`).
+- On Linux, whether a bind-mounted root refuses removal (EBUSY) is unverified.
+
 ### A Claude executor can run the gate's tests through one orcexe tool (decision 038).
 
 - The Claude Code write profile still denies Bash. Its one new grant is `run_tests`, orcexe's own stdio MCP server (`executor_tests.py`, passed with `--mcp-config` under `--strict-mcp-config`, allowed as `mcp__orcexe__run_tests`). The tool takes no arguments, and any argument is refused without running anything. It runs the test commands the gate would select on a disposable copy of the checkout. The command list (argv) is fixed from the base commit or the main worktree's `commands.yaml`. As in the gate, the scripts and configuration those commands load (tests, `conftest.py`, `package.json` scripts) come from the executor's checkout. Commands run through `isolation.run` with `child_env`, the gate's interpreter handling and its per-command and total limits. Output is redacted, then tailed and bounded. Each run allows 5 calls. With no sandbox backend, nothing runs.
@@ -24,7 +30,20 @@ Measured 2026-12-13 (agy 1.5.29, decision 041): `--sandbox` puts only the shell 
   - Process information and signals reach only the same sandbox. Other processes' arguments and environments (`kern.procargs*`) are unreadable.
   - On Linux, bwrap binds only system and derived prefixes with its own `/proc` and PID namespace; credential paths inside a derived prefix are masked.
   - A command whose interpreter or toolchain cannot run read-restricted is reported `not run` with the reason. There is never a fallback to a more open profile.
-- Sandboxed processes that escape the process group (setsid, double fork) no longer outlive a call on macOS (security review P2). orcexe finds them by their sandbox policy and kills them at the end of the call, after cancellation, and on SIGTERM. A watchdog in its own session does the same if the server is SIGKILLed or the call's hard deadline passes. On Linux the PID namespace ends with bwrap.
+- Re-review hardening of the read-restricted profile:
+  - Only exact devices are readable (`/dev/null`, `zero`, `random`, `urandom`, `tty`, `dtracehelper`, `/dev/fd`), never a pseudo-terminal.
+  - POSIX and System V shared memory are denied, so Python `multiprocessing.shared_memory` tests fail there.
+  - Homebrew and `/usr/local` `var`/`etc` are denied.
+  - Under a home directory, only the binary itself, a venv's `pyvenv.cfg`, and specific library directories are read: Python's `sys.path` entries and node's `lib/node_modules`. A bare home subdirectory (`~/.local`) or a project root containing `.git` or `.env` makes the command `not run`.
+  - Main's `node_modules` target is the one extra read.
+  - A declared interpreter is probed in an empty directory, not in the copy.
+  - A denied path answers EPERM rather than ENOENT, so a command can tell that a path exists, never what it contains.
+- Sandboxed processes that escape the process group (setsid, double fork) no longer outlive a call on macOS (security review P2).
+  - orcexe identifies them by their sandbox policy: they may read this call's random marker file but not its sibling decoy. Both files are orcexe-owned, outside the copy, and cannot be removed by sandboxed code.
+  - They are frozen with SIGSTOP until no new process appears, then killed (time-bounded). This happens at the end of the call, after cancellation and on SIGTERM.
+  - A watchdog in its own session does the same if the server is SIGKILLed or the call's hard deadline passes. It stops only when orcexe writes `done` or the server is gone, never because the copy disappeared.
+  - Each call first checks that a sandboxed process can actually be identified. If that check fails, or `sandbox_check` is unavailable, nothing runs.
+  - On Linux the PID namespace ends with bwrap.
 - The copy skips links whose target leaves the checkout, hard-linked files, FIFOs and other special files. It streams files instead of reading them into memory and refuses links in destination parents. Malformed JSON-RPC ids (lone surrogates, non-integer numbers, booleans) and non-finite constants are rejected. Run directories older than 48 hours are swept.
 - The fixed configuration lives in a fresh directory in orcexe's state directory, outside the checkout and the brief grant. It is removed after the run. The server gets the configuration's SHA-256 in its argv and refuses a changed file.
 - The result is advisory: the gate's own independent run still decides acceptance. A Claude retry after a project-check failure is told to use the tool. The H8 evaluation brief for Claude (`eval/brief_style_entry.py`) names the tool instead of a shell command. Other families are unchanged.

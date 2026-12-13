@@ -21,15 +21,19 @@ commands. Instead Claude Code starts this module as a stdio MCP server
   ``child_env``, the gate's interpreter handling and its per-command and total
   limits. Unlike the gate, which returns only pass/fail, this tool returns output
   to the model, so it uses the read-restricted profile (security review P1): reads
-  only of system and derived toolchain prefixes, the copy and scratch; no home
-  directory, never credential locations; no other process's information, signals
-  or arguments; no network; writes only to the copy and scratch. Without a sandbox
-  backend nothing runs, and nothing ever falls back to a more open profile.
+  only of system and derived toolchain prefixes (narrowed to specific files and
+  library directories under a home), the copy and scratch; never credential
+  locations, terminals or shared memory; no other process's information, signals
+  or arguments; no network; writes only inside the copy and scratch, whose roots
+  cannot be removed or replaced. Without a sandbox backend nothing runs, and
+  nothing ever falls back to a more open profile.
 - On macOS, sandboxed processes that escape the process group (setsid, double
-  fork) are found by their sandbox policy (``sandbox_check``: sandboxed and allowed
-  to write this call's copy) and killed at the end of the call. A watchdog in its
-  own session does the same if the server dies or the call's hard deadline
-  passes. On Linux, bwrap's private PID namespace ends with the sandbox.
+  fork) are found by their sandbox policy (``sandbox_check``: sandboxed, allowed to
+  read this call's random marker and denied its decoy), frozen and killed at the
+  end of the call. A watchdog in its own session does the same if the server dies
+  or the call's hard deadline passes. A call that cannot identify its own
+  sandboxed process first runs nothing. On Linux, bwrap's private PID namespace
+  ends with the sandbox.
 - Output is redacted, then tailed and bounded. At most MAX_CALLS calls run.
 - The result is advisory. The gate's own independent run decides acceptance.
 
@@ -90,7 +94,8 @@ python = sys.executable
 _BOOT = ('import sys; sys.path.insert(0, sys.argv[1]); from orcexe import executor_tests; '
          'sys.exit(executor_tests.serve(sys.argv[2], sys.argv[3]))')
 _WATCH = ('import sys; sys.path.insert(0, sys.argv[1]); from orcexe import executor_tests; '
-          'sys.exit(executor_tests.watch(sys.argv[2], float(sys.argv[3]), sys.argv[4], int(sys.argv[5])))')
+          'sys.exit(executor_tests.watch(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5], '
+          'int(sys.argv[6])))')
 _PYTHON_PATHS = ('import json, sys\n'
                  'print(json.dumps([sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]'
                  ' + [p for p in sys.path if p]))')
@@ -311,6 +316,12 @@ def _prefix(executable):
     return real.parent.parent if real.parent.name == 'bin' else real.parent
 
 
+def _home_of(path):
+    path = str(path)
+    return next((home for home in isolation.homes() if path == home or path.startswith(home.rstrip('/') + '/')),
+                None)
+
+
 def _allowed_read(path):
     """A derived read must not be the root, a home directory or above one, or a credential path."""
     path = str(Path(path).resolve())
@@ -321,6 +332,26 @@ def _allowed_read(path):
             return False
     directories, files = isolation.credential_paths()
     return not any(_inside(path, d) for d in directories) and path not in files
+
+
+def _home_entry_problem(path):
+    """Why a derived directory under a home is too broad to read, or None (re-review P2).
+
+    Under a home only library directories deep enough to be specific are allowed:
+    never a bare home subdirectory (~/.local) and never a project root (.git or .env).
+    """
+    resolved = Path(path).resolve()
+    home = _home_of(resolved)
+    if home is None:
+        return None if _allowed_read(resolved) else 'not an allowed read: ' + str(resolved)
+    if not _allowed_read(resolved):
+        return 'credential or home location: ' + str(resolved)
+    if len(resolved.relative_to(home).parts) < 2:
+        return 'bare home subdirectory: ' + str(resolved)
+    for name in ('.git', '.env'):
+        if os.path.lexists(resolved / name):
+            return 'project root with ' + name + ': ' + str(resolved)
+    return None
 
 
 def _python_paths(executable, env, deadline):
@@ -341,32 +372,75 @@ def _python_paths(executable, env, deadline):
     return [p for p in paths if isinstance(p, str) and os.path.isabs(p)]
 
 
-def _toolchain(commands, env, interpreter, deadline):
-    """(read prefixes, {command id: reason it cannot run read-restricted})."""
+def _toolchain(commands, env, interpreter, deadline, main=None):
+    """(read directories, exact read files, {command id: reason it cannot run read-restricted}).
+
+    Outside a home, a binary's prefix is read. Under a home only the binary itself (and
+    the link that names it), a venv's pyvenv.cfg, and specific library directories
+    (Python's sys.path, node's lib/node_modules) are read; see _home_entry_problem.
+    """
     search = env.get('PATH', os.defpath)
-    reads, refused = set(), {}
-    node = shutil.which('node', path=search)
+    reads, files, refused = set(), set(), {}
+
+    def binary(found, wanted):
+        real = os.path.realpath(found)
+        if _home_of(real) is None:
+            prefix = str(_prefix(found))
+            if not _allowed_read(prefix):
+                return 'toolchain prefix is a home directory or above it: ' + prefix
+            wanted.add(prefix)
+        else:
+            files.add(real)
+        if _home_of(found) is not None:
+            files.add(os.path.abspath(found))
+        return None
+
     for command in commands:
         argv = gate_lite.python_argv(command['argv'], interpreter)
         found = shutil.which(argv[0], path=search)
         if not found:
             continue  # reported as binary_missing, as the gate does
-        wanted = [str(_prefix(found))]
+        wanted = set()
+        problem = binary(found, wanted)
         name = Path(argv[0]).name
-        if name.startswith('python'):
+        if problem is None and name.startswith('python'):
             paths = _python_paths(found, env, deadline)
             if paths is None:
-                refused[command['id']] = 'interpreter paths could not be observed'
-                continue
-            wanted += paths
-        if name in ('npm', 'npx', 'yarn', 'pnpm', 'bun', 'node') and node:
-            wanted.append(str(_prefix(node)))
-        toolchain = wanted[0]
-        if not _allowed_read(toolchain):
-            refused[command['id']] = 'toolchain prefix is a home directory or above it: ' + toolchain
+                problem = 'interpreter paths could not be observed'
+            else:
+                for prefix in paths[:4]:
+                    if _home_of(prefix) is None:
+                        if _allowed_read(prefix):
+                            wanted.add(prefix)
+                    elif os.path.isfile(os.path.join(prefix, 'pyvenv.cfg')):
+                        files.add(os.path.join(prefix, 'pyvenv.cfg'))
+                for entry in paths[4:]:
+                    if not os.path.exists(entry):
+                        continue
+                    problem = _home_entry_problem(entry)
+                    if problem:
+                        problem = 'interpreter path ' + problem
+                        break
+                    wanted.add(entry)
+        if problem is None and name in ('npm', 'npx', 'yarn', 'pnpm', 'bun', 'node'):
+            node = shutil.which('node', path=search)
+            if node:
+                problem = binary(node, wanted)
+                library = _prefix(node) / 'lib' / 'node_modules'
+                if problem is None and _home_of(os.path.realpath(node)) is not None and library.is_dir():
+                    problem = _home_entry_problem(library)
+                    if problem is None:
+                        wanted.add(str(library))
+        if problem:
+            refused[command['id']] = problem
             continue
-        reads.update(p for p in wanted if _allowed_read(p))
-    return sorted(reads), refused
+        reads.update(wanted)
+    if main is not None and (Path(main) / 'node_modules').is_dir():
+        # Exactly the dependency tree the copy links to.
+        modules = str((Path(main) / 'node_modules').resolve())
+        if _home_entry_problem(modules) is None:
+            reads.add(modules)
+    return sorted(reads), sorted(files), refused
 
 
 # -- leftover sandboxed processes (macOS) -------------------------------------------------------
@@ -405,47 +479,72 @@ def _sandbox_allows(library, pid, operation, path):
     return library.sandbox_check(*arguments, ctypes.c_char_p(os.fsencode(path))) == 0
 
 
-def ours(library, pid, copy):
-    """A process in this call's sandbox: sandboxed, allowed to write the random copy
-    directory and denied writing its parent. Other sandboxes that allow broad write
-    areas (a home or temp tree) allow both, and other orcexe sandboxes allow neither."""
+def ours(library, pid, marker, decoy):
+    """A process in this call's sandbox.
+
+    marker and decoy are orcexe-owned paths outside the copy that sandboxed code can
+    neither write nor remove. Only this call's profile allows reading the marker and
+    denies reading the decoy: broad sandboxes allow both, other sandboxes (other orcexe
+    calls, the gate) deny the marker, and unsandboxed processes are not sandboxed.
+    """
     return (library.sandbox_check(ctypes.c_int(pid), None, ctypes.c_int(0)) == 1
-            and _sandbox_allows(library, pid, b'file-write-data', copy)
-            and not _sandbox_allows(library, pid, b'file-write-data', os.path.dirname(copy)))
+            and _sandbox_allows(library, pid, b'file-read-data', marker)
+            and not _sandbox_allows(library, pid, b'file-read-data', decoy))
 
 
-def find(copy):
-    """Process ids in this call's sandbox (macOS; empty elsewhere)."""
+def find(marker, decoy):
+    """Process ids in this call's sandbox (macOS; empty elsewhere). Identifies, never signals."""
     library = _libsystem()
-    if library is None or not os.path.isdir(copy) or not os.path.isdir(os.path.dirname(copy)):
+    if library is None:
         return []
-    return [pid for pid in _all_pids(library) if pid not in (0, 1, os.getpid()) and ours(library, pid, copy)]
+    return [pid for pid in _all_pids(library)
+            if pid not in (0, 1, os.getpid()) and ours(library, pid, marker, decoy)]
 
 
-def reap(copy, rounds=20):
-    """SIGKILL every process sandboxed for this copy, until none is left; return how many."""
-    killed = set()
-    for _ in range(rounds):
-        found = find(copy)
-        if not found:
+def reap(marker, decoy, limit_s=15):
+    """Freeze, then kill, every process in this call's sandbox; return how many.
+
+    SIGSTOP first, repeated until a round finds no new process, so a fast forker
+    cannot outrun the scan; then SIGKILL. Bounded by limit_s in total.
+    """
+    end = time.monotonic() + limit_s
+    stopped, killed = set(), set()
+    while time.monotonic() < end:
+        new = set(find(marker, decoy)) - stopped
+        if not new:
             break
-        for pid in found:
+        for pid in new:
             try:
+                os.kill(pid, signal.SIGSTOP)
+            except OSError:
+                pass
+            stopped.add(pid)
+    for pid in stopped:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.add(pid)
+        except OSError:
+            pass
+    while time.monotonic() < end:
+        rest = set(find(marker, decoy)) - killed
+        if not rest:
+            break
+        for pid in rest:
+            try:
+                os.kill(pid, signal.SIGSTOP)
                 os.kill(pid, signal.SIGKILL)
                 killed.add(pid)
             except OSError:
-                pass
-        time.sleep(0.05)
+                killed.add(pid)
+        time.sleep(0.02)
     return len(killed)
 
 
-def _start_watchdog(copy, deadline_epoch, done):
+def _start_watchdog(marker, decoy, deadline_epoch, done):
     """A reaper in its own session; it outlives the server and Claude's process group."""
-    if _libsystem() is None:
-        return None
     try:
         return subprocess.Popen(
-            [python, '-I', '-c', _WATCH, str(Path(__file__).resolve().parents[1]), str(copy),
+            [python, '-I', '-c', _WATCH, str(Path(__file__).resolve().parents[1]), str(marker), str(decoy),
              repr(deadline_epoch), str(done), str(os.getpid())],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             close_fds=True, start_new_session=True, env=child_env()[0], cwd='/')
@@ -453,27 +552,50 @@ def _start_watchdog(copy, deadline_epoch, done):
         return None
 
 
-def watch(copy, deadline_epoch, done, server_pid):
-    """Reap when the call ends, the hard deadline passes, or the server is gone."""
+def watch(marker, decoy, deadline_epoch, done, server_pid):
+    """Reap when the call is done, the server is gone, or the hard deadline passes.
+
+    Only orcexe writes `done` and the marker's directory; sandboxed code cannot end
+    this watch early.
+    """
+    scratch = Path(marker).parent
     while True:
-        if os.path.exists(done) or not os.path.isdir(copy):
-            reap(copy)
+        if os.path.exists(done):
+            reap(marker, decoy)
             return 0
-        server_gone = os.getppid() != server_pid
-        if server_gone or time.time() > deadline_epoch:
-            reap(copy)
-            if server_gone:
-                # Nobody will clean the copy up: remove it, then stop.
-                parent = Path(copy).parent
-                if parent.name.startswith('copy-'):
-                    shutil.rmtree(parent, ignore_errors=True)
-                return 0
+        if not scratch.is_dir():
+            return 0   # orcexe removed the call's directory after its own reap
+        if os.getppid() != server_pid:
+            reap(marker, decoy)
+            shutil.rmtree(scratch, ignore_errors=True)   # nobody else will clean it up
+            return 0
+        if time.time() > deadline_epoch:
+            reap(marker, decoy)
         time.sleep(0.5)
+
+
+def _cleanup_self_test(copy, identity, env, reads, read_files, marker, decoy):
+    """True only when this host can find a process in the call's sandbox (fail closed)."""
+    if _libsystem() is None:
+        return False
+    cancel = threading.Event()
+    sleep = '/bin/sleep' if os.path.exists('/bin/sleep') else '/usr/bin/sleep'
+    worker = threading.Thread(target=lambda: isolation.run(
+        [sleep, '20'], cwd=str(copy), env=env, reads=reads, read_files=read_files, cwd_identity=identity,
+        timeout_s=25, stall_s=None, cancel_event=cancel, kill_grace_s=0.1), daemon=True)
+    worker.start()
+    seen, end = False, time.monotonic() + 5
+    while time.monotonic() < end and not seen:
+        seen = bool(find(marker, decoy))
+        time.sleep(0.05)
+    cancel.set()   # our own child: proc.run stops it
+    worker.join(10)
+    return seen
 
 
 # -- one call -----------------------------------------------------------------------------------
 
-def _run_command(command, copy, env, interpreter, config, deadline, cancel, reads):
+def _run_command(command, copy, env, interpreter, config, deadline, cancel, sandbox):
     """(status line, redacted output) for one command, as the gate would observe it."""
     argv = command['argv']
     unavailable = gate_lite.python_unavailable(argv, interpreter)
@@ -487,7 +609,7 @@ def _run_command(command, copy, env, interpreter, config, deadline, cancel, read
         return 'not run (total_timeout)', ''
     if Path(argv[0]).name.startswith('python'):
         # The interpreter must start under the restricted profile; never retry it more openly.
-        check = isolation.run([argv[0], '-c', 'pass'], cwd=str(copy), env=env, reads=reads,
+        check = isolation.run([argv[0], '-c', 'pass'], cwd=str(copy), env=env, **sandbox,
                               timeout_s=min(30, remaining), stall_s=None, cancel_event=cancel, kill_grace_s=0.1)
         if check.status != 'exited' or check.returncode != 0:
             return 'not run (the interpreter cannot start in the read-restricted sandbox: {})'.format(
@@ -507,7 +629,7 @@ def _run_command(command, copy, env, interpreter, config, deadline, cancel, read
 
     limit = min(gate_lite.command_limit(gate_lite.Command(command['id'], argv, None, command['timeout_s']),
                                         config['command_timeout_s']), deadline - time.monotonic())
-    result = isolation.run(argv, cwd=str(copy), env=env, reads=reads, timeout_s=max(.001, limit),
+    result = isolation.run(argv, cwd=str(copy), env=env, **sandbox, timeout_s=max(.001, limit),
                            stall_s=None, on_line=capture, on_stderr_line=capture, cancel_event=cancel,
                            kill_grace_s=0.1, max_line_bytes=CAPTURE_BYTES)
     if overflow or result.truncated_lines:
@@ -526,37 +648,64 @@ def run_tests(config, directory, call, cancel=None):
     head = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance)']
     if config.get('error'):
         return '\n'.join(head + ['not run: ' + config['error']]), True, {}
-    if isolation.backend() == 'none':
+    backend = isolation.backend()
+    if backend == 'none':
         return '\n'.join(head + ['not run: no OS sandbox backend (' + isolation.unavailable_reason()
                                  + '); orcexe never runs project code outside its sandbox']), True, {}
+    if backend == 'seatbelt' and _libsystem() is None:
+        return '\n'.join(head + ['not run: leftover sandboxed processes could not be found and stopped '
+                                 'on this host (sandbox_check unavailable)']), True, {}
     commands = config['commands']
     if not commands:
         return '\n'.join(head + ['not run: the base commit defines no test command the gate would run']), True, {}
     checkout, main = Path(config['checkout']), Path(config['main'])
     deadline = time.monotonic() + config['total_timeout_s']
     head.append('sandbox: {} (read-restricted); base: {}; call {} of {}'.format(
-        isolation.backend(), config['base_commit'][:12], call, config['max_calls']))
+        backend, config['base_commit'][:12], call, config['max_calls']))
     blocks, failed, results = [], False, {}
     with tempfile.TemporaryDirectory(prefix='copy-', dir=str(directory)) as raw:
+        scratch = Path(raw).resolve()
+        # Orcexe-owned identification files outside the copy: sandboxed code may read the
+        # marker but not the decoy, and can remove neither. Same type, random names, so
+        # no other sandbox tells them apart (a dry run caught a system daemon that read
+        # a directory marker but not a file decoy).
+        marker = scratch / ('m-' + os.urandom(8).hex())
+        decoy = scratch / ('d-' + os.urandom(8).hex())
+        done = scratch / 'done'
+        for path in (marker, decoy):
+            path.write_text('orcexe')
         try:
-            copy, notes = _copy(checkout, main, Path(raw).resolve() / 'checkout', deadline)
+            copy, notes = _copy(checkout, main, scratch / 'checkout', deadline)
         except Exception as error:
             reason = str(error) if isinstance(error, ValueError) else 'checkout_copy_failed'
             return '\n'.join(head + ['not run: ' + redact_text(reason)[:100]]), True, {}
+        identity = isolation.identity(copy)
         head.extend('copy: ' + note for note in notes)
         env = child_env()[0]
         python_config = config['python']
-        interpreter = (gate_lite.resolve_python(python_config['declared'], python_config['source'], copy, env,
-                                                config['command_timeout_s'], deadline, probe_path=False)
-                       if python_config['declared'] else None)
-        reads, refused = _toolchain(commands, env, interpreter, deadline)
+        interpreter = None
+        if python_config['declared']:
+            # Probe in an empty directory, never in the executor-controlled copy.
+            with tempfile.TemporaryDirectory(prefix='orcexe-python-') as empty:
+                interpreter = gate_lite.resolve_python(python_config['declared'], python_config['source'],
+                                                       Path(empty).resolve(), env, config['command_timeout_s'],
+                                                       deadline, probe_path=False)
+        reads, files, refused = _toolchain(commands, env, interpreter, deadline, main)
+        sandbox = dict(reads=reads, read_files=files + [str(marker)], cwd_identity=identity)
         true = '/usr/bin/true' if os.path.exists('/usr/bin/true') else '/bin/true'
-        check = isolation.run([true], cwd=str(copy), env=env, reads=reads, timeout_s=30, stall_s=None)
+        check = isolation.run([true], cwd=str(copy), env=env, **sandbox, timeout_s=30, stall_s=None)
         if check.status != 'exited' or check.returncode != 0:
             return '\n'.join(head + ['not run: the read-restricted sandbox cannot start here ({})'.format(
                 'exit ' + str(check.returncode) if check.status == 'exited' else check.status)]), True, {}
-        done = Path(raw) / 'done'
-        watchdog = _start_watchdog(copy, time.time() + config['total_timeout_s'] + WATCH_MARGIN_S, done)
+        watchdog = None
+        if backend == 'seatbelt':
+            if not _cleanup_self_test(copy, identity, env, reads, sandbox['read_files'], marker, decoy):
+                return '\n'.join(head + ['not run: this host could not identify the call\'s sandboxed '
+                                         'processes, so leftovers could not be stopped']), True, {}
+            watchdog = _start_watchdog(marker, decoy, time.time() + config['total_timeout_s'] + WATCH_MARGIN_S,
+                                       done)
+            if watchdog is None:
+                return '\n'.join(head + ['not run: the process watchdog could not start']), True, {}
         killed = 0
         try:
             tail = max(500, min(COMMAND_TAIL_CHARS, (OUTPUT_CHARS - 1000) // len(commands)))
@@ -566,8 +715,11 @@ def run_tests(config, directory, call, cancel=None):
                 elif command['id'] in refused:
                     status, output = 'not run (' + refused[command['id']] + ')', ''
                 else:
-                    status, output = _run_command(command, copy, env, interpreter, config, deadline,
-                                                  cancel, reads)
+                    try:
+                        status, output = _run_command(command, copy, env, interpreter, config, deadline,
+                                                      cancel, sandbox)
+                    except isolation.CwdChanged:
+                        status, output = 'not run (the copy was replaced by an earlier command)', ''
                 results[command['id']] = status
                 failed = failed or status != 'exit 0'
                 shown = output[-tail:]
@@ -576,14 +728,15 @@ def run_tests(config, directory, call, cancel=None):
                 blocks.append('== {}: {} ==\nresult: {}\n--- output, redacted{} ---\n{}'.format(
                     command['id'], ' '.join(command['argv']), status, note, shown))
         finally:
-            killed = reap(copy)
+            if backend == 'seatbelt':
+                killed = reap(marker, decoy)
             try:
                 done.write_text('done')
             except OSError:
                 pass
             if watchdog is not None:
                 try:
-                    watchdog.wait(timeout=10)
+                    watchdog.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     watchdog.kill()
                     watchdog.wait()

@@ -14,7 +14,7 @@ import time
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
-from orcexe import executor_tests, isolation, proc
+from orcexe import executor_tests, gate_lite, isolation, proc
 from orcexe.adapters import ClaudeCodeAdapter, RunRequest
 
 
@@ -214,7 +214,10 @@ class OutputTests(ExecutorTestsFixture):
             return _result(truncated=truncated)
 
         with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
-                mock.patch.object(executor_tests, '_toolchain', return_value=(['/toolchain'], {})), \
+                mock.patch.object(executor_tests, '_toolchain', return_value=(['/toolchain'], [], {})), \
+                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=True), \
+                mock.patch.object(executor_tests, '_start_watchdog', return_value=mock.Mock()), \
+                mock.patch.object(executor_tests, 'reap', return_value=0), \
                 mock.patch.dict(os.environ, GITHUB_TOKEN='fake-value-1', OPENAI_API_KEY='fake-value-2'), \
                 mock.patch.object(isolation, 'run', side_effect=fake_run):
             text, failed, results = executor_tests.run_tests(config, prepared.directory, 1)
@@ -272,11 +275,33 @@ class OutputTests(ExecutorTestsFixture):
             return _result()
 
         with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
-                mock.patch.object(executor_tests, '_toolchain', return_value=([], {})), \
+                mock.patch.object(executor_tests, '_toolchain', return_value=([], [], {})), \
+                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=True), \
+                mock.patch.object(executor_tests, '_start_watchdog', return_value=mock.Mock()), \
+                mock.patch.object(executor_tests, 'reap', return_value=0), \
                 mock.patch.object(isolation, 'run', side_effect=fake_run):
             executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
         self.assertEqual(copied, ['.gitignore', 'tests/test_a.py', 'tests/test_new.py', 'tracked.txt'])
         self.assertEqual([p.name for p in prepared.directory.iterdir()], ['config.json'])
+
+    def test_without_process_cleanup_nothing_runs(self):
+        prepared = self.prepare()
+        with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
+                mock.patch.object(executor_tests, '_libsystem', return_value=None), \
+                mock.patch.object(isolation, 'run') as run:
+            text, failed, _ = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
+        run.assert_not_called()
+        self.assertTrue(failed)
+        self.assertIn('sandbox_check unavailable', text)
+        with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
+                mock.patch.object(executor_tests, '_toolchain', return_value=([], [], {})), \
+                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=False), \
+                mock.patch.object(isolation, 'run', return_value=_result()) as run:
+            text, failed, results = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
+        self.assertTrue(failed)
+        self.assertEqual(results, {})
+        self.assertIn('leftovers could not be stopped', text)
+        self.assertEqual(len(run.call_args_list), 1)   # only the /usr/bin/true preflight
 
     def test_real_sandbox_blocks_writes_outside_the_copy_and_network(self):
         if isolation.backend() == 'none':
@@ -451,21 +476,93 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             plain = isolation._bwrap_restricted_argv('/usr/bin/bwrap', '/c', '/t', [])
         self.assertNotIn(str(home), ' '.join(plain))
 
-    def test_toolchain_never_reads_home_or_above(self):
-        with mock.patch.object(isolation, 'homes', return_value=[str(self.home)]):
+    def test_home_rooted_toolchain_is_narrowed(self):
+        home = self.home
+        with mock.patch.object(isolation, 'homes', return_value=[str(home)]):
             self.assertFalse(executor_tests._allowed_read('/'))
-            self.assertFalse(executor_tests._allowed_read(str(self.home)))
-            self.assertFalse(executor_tests._allowed_read(str(self.home.parent)))
-            self.assertFalse(executor_tests._allowed_read(str(self.home / '.codex' / 'x')))
-            self.assertTrue(executor_tests._allowed_read(str(self.home / '.pyenv' / 'versions' / '3.12')))
-            tool = self.home / 'bin' / 'tool'
-            tool.parent.mkdir()
+            self.assertFalse(executor_tests._allowed_read(str(home)))
+            self.assertFalse(executor_tests._allowed_read(str(home.parent)))
+            self.assertFalse(executor_tests._allowed_read(str(home / '.codex' / 'x')))
+            # A binary under ~/.local/bin: only the file itself, never ~/.local.
+            tool = home / '.local' / 'bin' / 'tool'
+            tool.parent.mkdir(parents=True)
             tool.write_text('#!/bin/sh\n')
             tool.chmod(0o755)
-            reads, refused = executor_tests._toolchain(
+            reads, files, refused = executor_tests._toolchain(
                 [dict(id='t', argv=[str(tool)], timeout_s=None)], dict(PATH=os.defpath), None, time.monotonic() + 30)
-        self.assertEqual(reads, [])
-        self.assertIn('home directory', refused['t'])
+            self.assertEqual((reads, refused), ([], {}))
+            self.assertEqual(files, [str(tool.resolve())])
+            # Python under a home: pyvenv.cfg and specific library directories only.
+            project = home / 'code' / 'proj'
+            venv = project / '.venv'
+            (venv / 'bin').mkdir(parents=True)
+            (venv / 'pyvenv.cfg').write_text('home = /usr/bin\n')
+            site = venv / 'lib' / 'python3.12' / 'site-packages'
+            site.mkdir(parents=True)
+            python = venv / 'bin' / 'python3'
+            python.symlink_to(sys.executable)
+            (home / '.local' / 'lib').mkdir()
+            (project / '.git').mkdir()
+
+            def toolchain(entries):
+                with mock.patch.object(executor_tests, '_python_paths',
+                                       return_value=[str(venv)] * 4 + [str(e) for e in entries]):
+                    return executor_tests._toolchain([dict(id='py', argv=[str(python), '-m', 'pytest'], timeout_s=None)],
+                                                     dict(PATH=os.defpath), None, time.monotonic() + 30)
+            reads, files, refused = toolchain([site])
+            self.assertEqual(refused, {})
+            self.assertIn(str(site.resolve()), reads)
+            self.assertIn(str(venv / 'pyvenv.cfg'), files)
+            self.assertNotIn(str(venv), reads)
+            self.assertFalse(any(r in (str(home), str(home / '.local'), str(project)) for r in reads))
+            for entry, reason in ((home / '.local', 'bare home subdirectory'),
+                                  (project, 'project root with .git'),
+                                  (home / '.codex', 'credential or home location')):
+                if not entry.exists():
+                    entry.mkdir()
+                with self.subTest(entry=entry):
+                    _, _, refused = toolchain([site, entry])
+                    self.assertIn(reason, refused['py'])
+            (project / 'src').mkdir()
+            (project / 'src' / '.env').write_text('X=1')
+            _, _, refused = toolchain([project / 'src'])
+            self.assertIn('project root with .env', refused['py'])
+
+    def test_node_modules_target_is_the_only_extra_read(self):
+        (self.main / 'node_modules' / 'pkg').mkdir(parents=True)
+        with mock.patch.object(isolation, 'homes', return_value=['/nonexistent-home']):
+            reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None,
+                                                             time.monotonic() + 30, self.main)
+        self.assertEqual((reads, files, refused), ([str((self.main / 'node_modules').resolve())], [], {}))
+
+    def test_devices_and_shared_memory_are_denied(self):
+        _needs_sandbox(self)
+        if isolation.backend() != 'seatbelt':
+            self.skipTest('bwrap: private /dev and IPC namespace')
+        script = ('import os\n'
+                  'for n in range(16):\n'
+                  '    path = "/dev/ttys%03d" % n\n'
+                  '    if os.path.exists(path) or True:\n'
+                  '        try:\n'
+                  '            os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK)); print("PTY_OPEN", path)\n'
+                  '        except OSError as error:\n'
+                  '            print("PTY_DENIED", path, error.errno)\n'
+                  'for path in ("/dev/null", "/dev/urandom"):\n'
+                  '    open(path, "rb").read(1); print("DEVICE_OK", path)\n'
+                  'try:\n'
+                  '    from multiprocessing import shared_memory\n'
+                  '    shared_memory.SharedMemory(create=True, size=16); print("SHM_OK")\n'
+                  'except OSError as error:\n'
+                  '    print("SHM_DENIED", error.errno)\n')
+        text = self.sandboxed(script, _python_reads(self))
+        self.assertNotIn('PTY_OPEN', text)
+        existing = [p for p in ('/dev/ttys%03d' % n for n in range(16)) if os.path.exists(p)]
+        if not existing:
+            self.skipTest('no pseudo-terminal on this host')
+        for path in existing:
+            self.assertIn('PTY_DENIED {} 1'.format(path), text)
+        self.assertIn('DEVICE_OK /dev/urandom', text)
+        self.assertIn('SHM_DENIED 1', text)
 
 
 class CopyTests(ExecutorTestsFixture):
@@ -615,3 +712,161 @@ class ProtocolRobustnessTests(ExecutorTestsFixture):
         self.assertEqual([r.get('error', {}).get('code') for r in replies], [-32600, -32600, -32600, -32700, None])
         self.assertEqual(replies[-1], dict(jsonrpc='2.0', id=2, result={}))
         self.assertTrue(all(line.isascii() for line in outgoing.getvalue().splitlines()))
+
+
+SWAP = ('import os, shutil, sys\n'
+        'c = os.getcwd()\n'
+        'shutil.rmtree(c, ignore_errors=True)\n'
+        'try:\n    os.rmdir(c); print("RMDIR_OK")\nexcept OSError as error:\n    print("RMDIR_DENIED", error.errno)\n'
+        'try:\n    os.symlink(sys.argv[1], c); print("SWAP_OK")\nexcept OSError as error:\n    print("SWAP_DENIED", error.errno)\n')
+WRITE_HERE = 'import os; print("CWD", os.getcwd()); open("written-by-b.txt", "w").write("x")'
+
+
+class RootSwapTests(ExecutorTestsFixture):
+    """Security re-review P1: an earlier command cannot move the next command's cwd and write grant."""
+
+    def setUp(self):
+        super().setUp()
+        self.target = self.directory / 'swap-target'
+        self.target.mkdir()
+        (self.target / 'canary.txt').write_text('SWAP-TARGET-CANARY')
+
+    def assert_target_untouched(self):
+        self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['canary.txt'])
+
+    def test_isolation_refuses_a_link_or_a_replaced_directory(self):
+        real = self.directory / 'real-cwd'
+        real.mkdir()
+        link = self.directory / 'link-cwd'
+        link.symlink_to(real, target_is_directory=True)
+        with mock.patch.object(isolation.proc, 'run') as run:
+            with self.assertRaises(isolation.CwdChanged):
+                isolation.run(['x'], cwd=str(link), env={})
+            identity = isolation.identity(real)
+            real.rmdir()
+            real.mkdir()
+            with self.assertRaises(isolation.CwdChanged):
+                isolation.run(['x'], cwd=str(real), env={}, cwd_identity=identity)
+            with self.assertRaises(isolation.CwdChanged):
+                isolation.run(['x'], cwd=str(self.directory / 'missing'), env={})
+        run.assert_not_called()
+
+    def test_both_profiles_pin_their_roots(self):
+        for text in (isolation.profile('/tmp/c', '/tmp/s'),
+                     isolation.restricted_profile('/tmp/c', '/tmp/s', [])):
+            self.assertIn('(deny file-write* (literal "/private/tmp/c") (literal "/private/tmp/s"))', text)
+
+    def test_gate_project_commands_cannot_swap_the_checkout(self):
+        _needs_sandbox(self)
+        checkout = self.directory / 'gate-root' / 'checkout'
+        checkout.mkdir(parents=True)
+        logs = self.directory / 'gate-logs'
+        logs.mkdir()
+        commands = [gate_lite.Command('a-test', [sys.executable, '-c', SWAP, str(self.target)]),
+                    gate_lite.Command('b-test', [sys.executable, '-c', WRITE_HERE])]
+        gate_lite._project(commands, checkout, logs, 60, time.monotonic() + 120)
+        self.assertIn('SWAP_DENIED 1', (logs / 'a-test.log').read_text())
+        self.assertIn('RMDIR_DENIED 1', (logs / 'a-test.log').read_text())
+        self.assertFalse(checkout.is_symlink())
+        self.assertIn('CWD ' + str(checkout), (logs / 'b-test.log').read_text())
+        self.assert_target_untouched()
+
+    def test_tool_commands_cannot_swap_the_copy(self):
+        _needs_sandbox(self)
+        prepared = self.prepare()
+        config = self.config(prepared)
+        config['commands'] = [dict(id='a-test', argv=['python3', '-c', SWAP, str(self.target)], timeout_s=None),
+                              dict(id='b-test', argv=['python3', '-c', WRITE_HERE], timeout_s=None)]
+        text, _, results = executor_tests.run_tests(config, prepared.directory, 1)
+        self.assertIn('SWAP_DENIED 1', text)
+        self.assertEqual(results.get('b-test'), 'exit 0', text)
+        self.assertIn('/checkout', text.split('CWD ', 1)[1].split('\n', 1)[0])
+        self.assert_target_untouched()
+
+
+class IdentificationTests(ExecutorTestsFixture):
+    """Dry-run identification only: nothing is signalled except this test's own children."""
+
+    def setUp(self):
+        super().setUp()
+        _needs_sandbox(self)
+        if isolation.backend() != 'seatbelt':
+            self.skipTest('the reaper is macOS-only')
+
+    def call_dir(self, name):
+        scratch = self.directory / name
+        (scratch / 'checkout').mkdir(parents=True)
+        marker, decoy = scratch / ('m-' + os.urandom(8).hex()), scratch / ('d-' + os.urandom(8).hex())
+        for path in (marker, decoy):
+            path.write_text('orcexe')
+        return scratch, marker, decoy
+
+    def test_only_this_calls_sandbox_is_identified(self):
+        (a, am, ad), (c, cm, _) = self.call_dir('copy-a'), self.call_dir('copy-c')
+        env = isolation.child_env()[0]
+        cancels = [threading.Event(), threading.Event(), threading.Event()]
+        jobs = [(a, [], [str(am)]), (c, [], [str(cm)]), (a, None, ())]   # ours, another call, gate profile
+        threads = [threading.Thread(target=lambda d=d, r=r, f=f, e=e: isolation.run(
+            ['/bin/sleep', '30'], cwd=str(d / 'checkout'), env=env, reads=r, read_files=f, timeout_s=40,
+            stall_s=None, cancel_event=e, kill_grace_s=0.1)) for (d, r, f), e in zip(jobs, cancels)]
+        broad = subprocess.Popen(['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/bin/sleep', '30'])
+        plain = subprocess.Popen(['/bin/sleep', '30'])
+        try:
+            for thread in threads:
+                thread.start()
+            found = []
+            end = time.monotonic() + 10
+            while time.monotonic() < end and not found:
+                found = executor_tests.find(str(am), str(ad))
+                time.sleep(0.1)
+            time.sleep(0.5)
+            found = executor_tests.find(str(am), str(ad))
+            self.assertEqual(len(found), 1, found)
+            command = subprocess.run(['ps', '-o', 'ppid=', '-p', str(found[0])], capture_output=True, text=True)
+            self.assertTrue(command.stdout.strip())
+            self.assertNotIn(broad.pid, found)
+            self.assertNotIn(plain.pid, found)
+            other = executor_tests.find(str(cm), str(c / 'missing-decoy'))
+            self.assertNotIn(found[0], other)
+        finally:
+            for event in cancels:
+                event.set()   # our own children only
+            for thread in threads:
+                thread.join(20)
+            for process in (broad, plain):
+                process.kill()
+                process.wait()
+
+
+FORKER_TEST = '''import os, sys, time, unittest
+
+
+class Forker(unittest.TestCase):
+    def test_forker(self):
+        if os.fork() == 0:
+            os.setsid()
+            if os.fork() == 0:
+                for _ in range(150):
+                    if os.fork() == 0:
+                        os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(90)", {marker!r}])
+                    time.sleep(0.005)
+                os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(90)", {marker!r}])
+            os._exit(0)
+'''
+
+
+class FastForkerTests(ExecutorTestsFixture):
+    def test_freeze_then_kill_catches_a_fast_forker(self):
+        _needs_sandbox(self)
+        if isolation.backend() != 'seatbelt':
+            self.skipTest('Linux: the PID namespace ends with bwrap')
+        marker = 'orcexe-forker-' + os.urandom(6).hex()
+        (self.work / 'tests/test_a.py').write_text(FORKER_TEST.format(marker=marker))
+        # Our own tree only: every process carries this test's marker.
+        self.addCleanup(lambda: subprocess.run(['pkill', '-9', '-f', marker]))
+        prepared = self.prepare()
+        text, _, _ = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
+        self.assertIn('stopped', text)
+        time.sleep(1)
+        left = subprocess.run(['pgrep', '-f', marker], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [], text)
