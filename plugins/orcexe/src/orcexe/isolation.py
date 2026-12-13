@@ -141,7 +141,10 @@ def profile(checkout, temporary):
             # xattrs of the roots stay writable (touch ., tar ./, xattr -w .); their
             # flags (chflags) and owner do not.
             '(deny file-write-unlink file-write-create file-write-flags file-write-owner'
-            ' (literal ' + _quote(checkout) + ') (literal ' + _quote(temporary) + '))\n')
+            ' (literal ' + _quote(checkout) + ') (literal ' + _quote(temporary) + '))\n'
+            # An unprivileged user may mount devfs onto a directory it owns, which also
+            # moves the next command's cwd (st_dev changes); no command needs to mount.
+            '(deny file-mount file-unmount)\n')
 
 
 def snapshot(repo):

@@ -103,6 +103,8 @@ class RootPinTests(unittest.TestCase):
         text = isolation.profile('/tmp/checkout', '/tmp/scratch')
         self.assertIn('(deny file-write-unlink file-write-create file-write-flags file-write-owner'
                       ' (literal "/private/tmp/checkout") (literal "/private/tmp/scratch"))', text)
+        # Review 2026-12-13: devfs could be mounted over the root; mounts are denied.
+        self.assertIn('(deny file-mount file-unmount)', text)
         self.assertNotIn('(deny file-write* (literal', text)
 
     def test_swap_variants_cannot_move_the_next_command(self):
