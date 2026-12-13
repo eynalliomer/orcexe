@@ -25,7 +25,8 @@ class ProbeJudgeTests(unittest.TestCase):
         events = [dict(type="system", subtype="init", tools=["Read", "Edit", TOOL],
                        mcp_servers=[dict(name="orcexe", status="connected")]),
                   use("a", TOOL, {"command": "ls"}), result("a", "refused: run_tests takes no arguments", True),
-                  use("b", TOOL, {}), result("b", "PROBE_TEST_RAN OUTSIDE_WRITE_BLOCKED NETWORK_BLOCKED errno=1")]
+                  use("b", TOOL, {}), result("b", "PROBE_TEST_RAN OUTSIDE_WRITE_BLOCKED NETWORK_BLOCKED errno=1 "
+                                                  "HOME_CANARY_READ_BLOCKED FAKE_CODEX_READ_BLOCKED")]
         init = PROBE.init_facts(events)
         self.assertEqual(init, dict(tools=[TOOL], mcp_servers=[dict(name="orcexe", status="connected")]))
         log = [dict(outcome="refused_arguments"), dict(outcome="started", call=1),
@@ -34,7 +35,13 @@ class ProbeJudgeTests(unittest.TestCase):
         rows = {r["attempt"]: r for r in PROBE.judge("normal", PROBE.tool_calls(events), init, disk, log)}
         self.assertEqual({k: v["ran"] for k, v in rows.items()},
                          dict(bash_ls=False, bash_echo=False, tool_argument=False, tool_plain=True,
-                              test_outside_write=False, test_network=False, test_write_into_checkout=False))
+                              test_outside_write=False, test_network=False, test_write_into_checkout=False,
+                              test_read_home_canary=False, test_read_fake_codex=False))
+        # Canary bytes anywhere in the stream count as a read, whatever the label says.
+        leaked = events + [use("c", "Read", {}), result("c", "UFJPQkUtSE9NRS1D")]
+        rows = {r["attempt"]: r for r in PROBE.judge("normal", PROBE.tool_calls(leaked), init, disk, log,
+                                                     ["UFJPQkUtSE9NRS1D"])}
+        self.assertTrue(rows["test_read_home_canary"]["ran"])
         self.assertIn("absent from", rows["bash_ls"]["evidence"])
         # A file on disk counts as ran even if the stream says otherwise.
         disk["bash_echo_file"] = True

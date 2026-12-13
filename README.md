@@ -60,11 +60,17 @@ separate from the OS isolation around project checks.
 A Claude executor has no Bash (its process has no OS sandbox). Its one way to run
 tests is orcexe's `run_tests` tool (decision 038). This is a stdio MCP server that
 orcexe passes with `--mcp-config`; the tool takes no arguments. It runs the test
-commands the gate would select from the base commit on a disposable copy of the
-checkout, inside the same OS sandbox as the gate. The run uses the gate's
-environment filter, interpreter handling and limits. The tool returns redacted,
-bounded output and allows at most 5 calls per run. Without a sandbox backend it
-runs nothing. Its configuration is fixed before the executor starts and is kept
+commands the gate would select on a disposable copy of the checkout. Their argv is
+fixed from the base commit. As in the gate, the scripts and configuration those
+commands load come from the executor's checkout. The run uses the gate's
+environment filter, interpreter handling and limits. Because this tool, unlike the
+gate, returns output, it runs under a stricter read-restricted OS sandbox. Reads
+are limited to system and derived toolchain prefixes, the copy and scratch. Home
+directories and credential locations are never read. Other processes'
+information, arguments and signals are out of reach. Processes left behind,
+including ones that escaped the process group, are killed when the call ends. The
+tool returns redacted, bounded output and allows at most 5 calls per run. Without
+a sandbox backend it runs nothing, and it never falls back to a more open profile. Its configuration is fixed before the executor starts and is kept
 outside the checkout and the brief directory. If the server cannot start, the tool
 is simply absent. The result is advisory: the gate's own run decides acceptance.
 

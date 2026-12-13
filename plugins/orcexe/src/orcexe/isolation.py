@@ -147,6 +147,103 @@ def profile(checkout, temporary):
             '(deny file-mount file-unmount)\n')
 
 
+# Executor test tool only (decision 038, security review P1): system and toolchain
+# prefixes a read-restricted run may read. The gate keeps `profile` above.
+SYSTEM_READS = ('/usr', '/bin', '/sbin', '/System', '/Library', '/opt/homebrew', '/usr/local',
+                '/private/etc', '/private/var/db/timezone', '/private/var/select', '/dev',
+                '/Applications/Xcode.app')
+LINUX_READS = ('/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt')
+# Credential locations relative to a home directory; denied after every allow.
+CREDENTIAL_DIRS = ('.ssh', '.aws', '.codex', '.claude', '.config/gh', '.config/gcloud', '.gnupg',
+                   '.docker', '.kube', '.azure', '.cursor', '.gemini', '.password-store',
+                   '.local/share/keyrings', 'Library/Keychains', 'Library/Cookies',
+                   'Library/Application Support/Claude', '.config/git')
+CREDENTIAL_FILES = ('.claude.json', '.claude.json.backup', '.gitconfig', '.git-credentials', '.netrc',
+                    '.npmrc', '.pypirc', '.yarnrc', '.cargo/credentials', '.cargo/credentials.toml',
+                    '.bash_history', '.zsh_history')
+
+
+def homes():
+    """The real home (from the user database) and $HOME, resolved; both may hold credentials."""
+    found = []
+    try:
+        import pwd
+        found.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError):
+        pass
+    found.append(os.environ.get('HOME') or '')
+    result = []
+    for home in found:
+        if home and os.path.isabs(home):
+            resolved = str(Path(home).resolve())
+            if resolved not in result and resolved != '/':
+                result.append(resolved)
+    return result
+
+
+def credential_paths():
+    """(directories, files) that a read-restricted run never reads, even under an allowed prefix."""
+    directories = [str(Path(home) / name) for home in homes() for name in CREDENTIAL_DIRS]
+    files = [str(Path(home) / name) for home in homes() for name in CREDENTIAL_FILES]
+    return directories, files
+
+
+def _ancestors(paths):
+    found = {'/'}
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent and parent != '/':
+            found.add(parent)
+            parent = os.path.dirname(parent)
+    return sorted(found)
+
+
+def restricted_profile(checkout, temporary, reads):
+    """The gate profile's write/network/mach rules plus reads denied by default (Seatbelt).
+
+    Reads: system prefixes, the derived toolchain prefixes in `reads`, the checkout and
+    scratch. Ancestors get metadata only (path lookup). Credential locations under every
+    home are denied last, so no allowed prefix can reopen them. Signals and process
+    information reach only this sandbox; other processes' arguments and environments
+    (kern.procargs*) are unreadable.
+    """
+    allowed = sorted({str(Path(p)) for p in SYSTEM_READS} | {str(Path(p).resolve()) for p in reads}
+                     | {str(Path(checkout).resolve()), str(Path(temporary).resolve())})
+    directories, files = credential_paths()
+    text = profile(checkout, temporary)
+    text += ('(deny file-read*)\n(allow file-read* (literal "/")\n'
+             + ''.join(' (subpath ' + _quote(p) + ')\n' for p in allowed) + ')\n'
+             '(allow file-read-metadata (literal "/etc") (literal "/var") (literal "/tmp")\n'
+             + ''.join(' (literal ' + _quote(p) + ')\n' for p in _ancestors(allowed)) + ')\n'
+             '(deny file-read*\n'
+             + ''.join(' (subpath ' + _quote(p) + ')\n' for p in directories)
+             + ''.join(' (literal ' + _quote(p) + ')\n' for p in files) + ')\n'
+             '(deny process-info*)\n(allow process-info* (target same-sandbox))\n'
+             '(deny signal)\n(allow signal (target same-sandbox))\n'
+             '(deny sysctl-read (sysctl-name "kern.procargs2") (sysctl-name "kern.procargs")'
+             ' (sysctl-name-prefix "kern.proc"))\n')
+    return text
+
+
+def _bwrap_restricted_argv(bwrap, checkout, temporary, reads):
+    """Linux counterpart: bind only system and derived prefixes, a private /proc and PID space."""
+    argv = [bwrap, '--die-with-parent', '--unshare-all', '--new-session']
+    for path in LINUX_READS + tuple(sorted({str(Path(p).resolve()) for p in reads})):
+        argv += ['--ro-bind-try', path, path]
+    directories, files = credential_paths()
+    bound = [str(Path(p).resolve()) for p in reads]
+    # Hide credential locations that fall inside a bound derived prefix.
+    for path in directories:
+        if any(path == b or path.startswith(b.rstrip('/') + '/') for b in bound) and os.path.isdir(path):
+            argv += ['--tmpfs', path]
+    for path in files:
+        if any(path.startswith(b.rstrip('/') + '/') for b in bound) and os.path.isfile(path):
+            argv += ['--ro-bind', '/dev/null', path]
+    argv += ['--bind', str(checkout), str(checkout), '--bind', str(temporary), str(temporary),
+             '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--chdir', str(checkout), '--']
+    return argv
+
+
 def snapshot(repo):
     """Hash every control entry, including plan pointers, receipts and ledger.
 
@@ -244,12 +341,15 @@ def annotate(result):
                 result['passed'] = False
 
 
-def run(argv, *, cwd, env, cwd_identity=None, **kwargs):
+def run(argv, *, cwd, env, cwd_identity=None, reads=None, **kwargs):
     """Run argv in the OS sandbox with cwd as its checkout.
 
     cwd must be a real directory, never a link, and when cwd_identity is given it
     must still be that (st_dev, st_ino). An earlier sandboxed command must not have
     replaced it and so moved this command's write grant (CwdChanged).
+
+    reads=None is the gate's profile; a list of derived toolchain prefixes selects
+    the read-restricted profile (executor test tool only).
     """
     try:
         info = os.lstat(cwd)
@@ -285,9 +385,12 @@ def run(argv, *, cwd, env, cwd_identity=None, **kwargs):
         checkout = Path(cwd).resolve()
         command = list(argv)
         if mode == 'seatbelt':
-            command = ['/usr/bin/sandbox-exec', '-p', profile(checkout, temporary)] + command
+            text = (profile(checkout, temporary) if reads is None
+                    else restricted_profile(checkout, temporary, reads))
+            command = ['/usr/bin/sandbox-exec', '-p', text] + command
         elif mode == 'bwrap':
-            command = _bwrap_argv(shutil.which('bwrap'), checkout, temporary) + command
+            command = (_bwrap_argv(shutil.which('bwrap'), checkout, temporary) if reads is None
+                       else _bwrap_restricted_argv(shutil.which('bwrap'), checkout, temporary, reads)) + command
         try:
             result = proc.run(command, cwd=str(checkout), env=environment, **kwargs)
             if session is not None and mode == 'bwrap' and _bwrap_setup_failed(result):
