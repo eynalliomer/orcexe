@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Reports label routes as the role-table prior.
+`orcexe plan` (under the task table) and `orcexe doctor` (after the summary) now say that routes are a starting estimate from the shipped role table, with its `as_of` date and evidence, and not a measurement in this project (decision 044).
+
 ### Antigravity never runs with the write profile.
 Measured 2026-12-13 (agy 1.5.29, decision 041): `--sandbox` puts only the shell tool in Seatbelt. agy's `write_file`/`read_file` reached outside the workspace, including the home directory, and `search_web` reached the network. The Gemini adapter now refuses the write profile before starting agy (`blocked`, warning `agy_write_unsafe`). The review profile is unchanged (`--mode plan`). Gemini still has no route in `roles.yaml`.
 

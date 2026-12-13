@@ -561,6 +561,9 @@ def human_report(data, cached=False):
         if check["fix"]:
             lines.append("      → " + check["fix"])
     lines.append("Summary: " + ", ".join(str(data["summary"][s]) + " " + s for s in STATUSES))
+    # Decision 044: the shipped role table is a labelled prior, not a measurement here.
+    from orcexe import route
+    lines.append("Role table: " + route.prior_note())
     # Decision 040: known-failure hints in the human report only; env.v1 stays closed.
     from orcexe import failure_signatures
     lines.extend(failure_signatures.hints("doctor", data)[1])

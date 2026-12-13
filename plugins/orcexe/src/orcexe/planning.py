@@ -566,6 +566,7 @@ def render(plan):
                      '; '.join(lane_basis(b) for b in task.get('lane_basis', [])), who,
                      ', '.join(task['depends_on']) or '-', '; '.join(task['done']),
                      '; '.join(task['files']['allow']), task['size'], str(task['parallel']).lower())) + ' |')
+    lines += ['', 'Who: ' + route.prior_note()]
     for task in plan['tasks']:
         if task.get('notes'):
             lines += ['', '## ' + cell(task['id']) + ' notes', '', cell(task['notes'])]

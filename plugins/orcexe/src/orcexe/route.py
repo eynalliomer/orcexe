@@ -160,6 +160,16 @@ def _candidate(value, key):
     return _Candidate(**value)
 
 
+def prior_note(roles=None):
+    """Decision 044: say that routes are the shipped role-table prior, not a local measurement."""
+    try:
+        roles = roles if roles is not None else load_roles()
+    except Exception:
+        return 'Routes are a starting estimate from the role table, not a measurement in this project.'
+    return ('Routes are a starting estimate from the role table (as of ' + roles.as_of + '; '
+            + roles.evidence + '), not a measurement in this project.')
+
+
 def load_roles(path=None) -> Roles:
     """Load the closed version:1 YAML schema; syntax errors name <root>."""
     try:
