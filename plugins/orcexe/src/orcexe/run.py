@@ -61,6 +61,9 @@ def _human(result):
              "agent says: " + json.dumps(result["self_report"], ensure_ascii=False)]
     if "main_worktree_write_refused" in result["warnings"]:
         lines.append("Create a separate worktree with `git worktree add …` and use --workdir there.")
+    # Decision 040: known-failure hints in the human report only; never in the receipt.
+    from orcexe import failure_signatures
+    lines.extend(failure_signatures.hints("run", result)[1])
     directory = Path(result["final_text_path"]).parent
     lines.extend(str(directory / name) for name in ("result.json", "events.jsonl", "final.md"))
     return "\n".join(lines)

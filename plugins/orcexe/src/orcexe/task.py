@@ -1165,8 +1165,17 @@ def task_command(args):
     if detail != 'do_not_touch_conflict':
         result.pop('detail', None)
     clean = redact.redact_obj(result)
+    # Decision 040: hints for the report only, computed after the outcome is final.
+    from orcexe import failure_signatures
+    hint_ids, hint_lines = failure_signatures.hints('task', clean)
+    if hint_ids:
+        clean['hints'] = hint_ids
     if args.json:
         print(json.dumps(clean, ensure_ascii=False))
+        if not hint_ids:
+            # Only the warning for an unreadable signatures file can be left here.
+            for item in hint_lines:
+                print(item, file=sys.stderr)
     else:
         # Every value below may carry untrusted text (findings, paths): one line each (L2 P1-3).
         line = risky.one_line
@@ -1196,6 +1205,8 @@ def task_command(args):
             print('Human landing command (review the frozen commit):\n' + clean['land']['command'])
             for item in planrun._basis_lines(clean['land'])[1:]:
                 print(line(item))
+        for item in hint_lines:
+            print(item)
     if code == exitcodes.USAGE and clean['reason']:
         print('not_seen: ' + clean['reason'], file=sys.stderr)
     if detail:

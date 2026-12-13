@@ -208,6 +208,16 @@ skips quota and all Codex app-server calls, using cached Codex model ids or null
 `--tool codex|claude-code|cursor` limits tool checks. Doctor exits 0 with no
 failures, 1 with failures, or 2 if diagnostics cannot run.
 
+Known failures add `Hint: <meaning> -- <next step>` lines (at most three) to the
+human reports of `doctor`, `run` and `task`. They come from
+`data/experience/failure-signatures.yaml` (closed `orcexe.failure_signatures.v1`
+schema) and match only exact codes orcexe produces: run warnings and status,
+task state and reason, doctor check ids. No model text is matched or echoed.
+`task --json` adds `hints: [ids]` when one matches; the closed `run.v1` and
+`env.v1` JSON are unchanged. Hints never change routing, candidate order,
+attempts, acceptance or exit codes (decision 040). A malformed file prints a
+`Warning: failure signatures not loaded (...)` line instead of hints.
+
 Use `orcexe probe <tool> <detect|auth|models|quota> [--json]` for one model-free
 adapter call. It exits 0 for an answer, 1 for a reported tool error, or 2 for an
 absent tool/unrecognised answer. Claude's unavailable model-free list exits 1.

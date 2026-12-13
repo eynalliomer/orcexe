@@ -1,0 +1,35 @@
+# orcexe.failure_signatures.v1: known failures -> what they mean -> the user's next step.
+# Decision 040: these only add "Hint:" lines to the human reports of `orcexe run`,
+# `orcexe task` and `orcexe doctor`. Routing, candidate order, attempts and acceptance
+# never read this file. A match uses only structured codes orcexe itself produces
+# (run.v1 tool/status/warnings, task.v1 state/reason, env.v1 check ids), never model text.
+# Text is single-line printable ASCII; see failure_signatures.py for the bounds.
+version: 1
+as_of: 2026-12-13
+evidence: "eval round 1 and its follow-up fixes, 2026-12-10/12; small sample (decision 040)"
+signatures:
+  - id: agy-permission-denied
+    match: {command: run, tool: gemini, warning: permission_denied}
+    meaning: agy auto-denied a tool call in headless mode, so the brief was not carried out
+    hint: do not trust the reply text; rerun with a profile that permits the tool, or use another executor
+    evidence: "agy 1.5.29 exit 0 + status SUCCESS + empty reply, stderr auto-denied (commits dd45c8f, 55867c9)"
+  - id: auditor-unavailable
+    match: {command: task, state: gate_passed, reason: auditor_unavailable}
+    meaning: no auditor could review this risky-lane change (none eligible, budget spent or the call failed)
+    hint: check auditor logins and quota with `orcexe doctor`; the change is not landable until an auditor passes it
+    evidence: "task.py / risky.py audit stage (T57/T60): unavailable auditor ends at gate_passed, never accepted"
+  - id: same-failure
+    match: {command: task, state: diagnosing, reason: same_failure}
+    meaning: the same failure class came back on a second attempt, so orcexe stopped retrying
+    hint: read the failing check in the task receipts and fix its cause (or the contract) before running the task again
+    evidence: "task.py T57 section 3.5: a repeated (stage, check, message) class ends in diagnosing"
+  - id: attempts-exhausted
+    match: {command: task, state: exhausted, reason: exhausted}
+    meaning: every attempt in the contract budget failed the gate
+    hint: review the last attempt's gate feedback; narrow the task or fix its checks before running it again
+    evidence: "task.py run_task: the attempt loop ends with finish('exhausted', 'exhausted')"
+  - id: sandbox-missing
+    match: {command: task, state: gate_passed, reason: isolation_unavailable}
+    meaning: no OS sandbox (sandbox-exec or bwrap) ran the checks, so the result is not accepted
+    hint: install bubblewrap with user namespaces allowed (Linux) or use macOS sandbox-exec; make sure ORCEXE_NO_SANDBOX is unset
+    evidence: "isolation.py probe returned none (T63b); task.py records isolation_unavailable instead of accepted"
