@@ -362,8 +362,16 @@ def test_commands(commands):
                                              c.id + ' ' + ' '.join(c.argv))]
 
 
-def _tests(commands, checkout, directory, timeout, deadline, scratch, interpreter=None, *, capture_text=False):
-    """Keep runner exit evidence separate from timeout, missing and partial output."""
+def _tests(commands, checkout, directory, timeout, deadline, scratch, interpreter=None, *, capture_text=False,
+           cwd_identity=None):
+    """Keep runner exit evidence separate from timeout, missing and partial output.
+
+    cwd_identity is the checkout's (st_dev, st_ino), recorded here before the first
+    command when the caller did not; a command that replaced the checkout stops every
+    later run (isolation.CwdChanged).
+    """
+    if cwd_identity is None:
+        cwd_identity = isolation.identity(checkout)
     env, _ = child_env()
     observations = []
     for command in commands:
@@ -381,6 +389,7 @@ def _tests(commands, checkout, directory, timeout, deadline, scratch, interprete
             if size <= 1024 * 1024:
                 lines.append(line + '\n')
         observed = isolation.run(gate_lite.python_argv(command.argv, interpreter), cwd=str(checkout), env=env,
+                            cwd_identity=cwd_identity,
                             timeout_s=max(.001, min(gate_lite.command_limit(command, timeout),
                                                      deadline - time.monotonic())),
                             stall_s=None, on_line=capture, on_stderr_line=capture,
@@ -388,7 +397,7 @@ def _tests(commands, checkout, directory, timeout, deadline, scratch, interprete
         complete = (observed.status == 'exited' and not observed.pipes_held
                     and not observed.truncated_lines and size <= 1024 * 1024)
         text = ''.join(lines) if complete else ''
-        hint = '; write outside checkout denied' if re.search(
+        hint = '; write denied (outside the checkout, or to the checkout root itself)' if re.search(
             r'PermissionError|Operation not permitted|Permission denied|Read-only file system', text, re.I) else ''
         safe_write_text(directory / (command.id + '.log'),
                         redact_text(text)[-4096:] + hint if complete else 'not_seen: incomplete\n')
@@ -484,11 +493,12 @@ def run_l0(*, repo_path, worktree, observed, commands, gate, run_dir,
                 tempfile.TemporaryDirectory(dir=str(cache)) as overlay:
             base_root = Path(temporary).resolve()
             base = gate_lite._checkout(repo_path, worktree.base_commit, base_root, {}, deadline)
+            base_identity = isolation.identity(base)
             # F5: the gate's declared interpreter, read from this verified base copy before
             # any test runs in it; probed in the sandbox only when declared.
             interpreter = gate_lite.project_python(repo_path, worktree.base_commit, base, child_env()[0],
                                                    command_timeout_s, deadline, probe_path=False,
-                                                   checkout=base) if selected else None
+                                                   checkout=base, cwd_identity=base_identity) if selected else None
             base_static = static_count(base)
             base_sources = _support_sources(base)
             candidate_root = base_root / 'candidate'

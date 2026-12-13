@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Gate commands can no longer move the next command's directory.
+
+- A project command could delete its checkout and leave a symlink in its place. The next command in the same checkout (gate project checks, L0 base and red-first runs) then ran, with write access, wherever the link pointed. This was verified on main with scratch canaries: the second command wrote outside the copy. Through a repository's own git config or hooks, that could reach code that runs unsandboxed.
+- The macOS sandbox profile now pins the checkout and scratch roots: `(deny file-write-unlink file-write-create file-write-flags file-write-owner (literal <root>))`. Removing, renaming, swapping (`renamex_np` RENAME_SWAP), renaming onto, or symlink-replacing a root is denied. Everything inside stays writable, as do the roots' times, modes and extended attributes (`touch .`, `tar -x` with a `./` entry, `xattr -w .`).
+- Known limit: `shutil.copytree(src, '.', dirs_exist_ok=True)` onto the checkout root fails, because it copies file flags onto the root.
+- `isolation.run` refuses a cwd that is a symlink, missing, or not a directory, or whose (device, inode) differs from the identity the gate recorded before its first command (`isolation.CwdChanged`). The gate and L0 fail closed on it.
+- The denial hint now reads `write denied (outside the checkout, or to the checkout root itself)`.
+- On Linux, bwrap bind-mounts the checkout. Whether that root refuses removal (EBUSY) is unverified; the identity check applies there too.
+
 ### Reports label routes as the role-table prior.
 `orcexe plan` (under the task table) and `orcexe doctor` (after the summary) now say that routes are a starting estimate from the shipped role table, with its `as_of` date and evidence, and not a measurement in this project (decision 044).
 

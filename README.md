@@ -1054,7 +1054,13 @@ do not work inside the macOS sandbox because SwiftPM's nested `sandbox-exec` is
 refused (`sandbox_apply: Operation not permitted`); this remains on the v0.4 backlog.
 The Swift/Clang cache redirection is preparatory. `TMPDIR`/`TEMP`/`TMP` point to the
 fresh step temp. A denied write fails the project check normally, with
-`write outside checkout denied` in feedback.
+`write denied (outside the checkout, or to the checkout root itself)` in feedback. A command may change
+anything inside its checkout and scratch but may not remove, rename, swap, re-own,
+chflags or replace those roots themselves (the next command would otherwise run
+wherever a replacement link pointed). `isolation.run` also refuses a checkout that is a
+link, is missing, or is not the directory the gate recorded before its first command.
+Known limit: `shutil.copytree(src, '.', dirs_exist_ok=True)` onto the checkout root
+fails, because it copies file flags onto the root.
 
 If a backend is missing or the host refuses sandbox creation, steps still run, but
 `task` can only reach `gate_passed` with `isolation_unavailable` (exit 0), even after

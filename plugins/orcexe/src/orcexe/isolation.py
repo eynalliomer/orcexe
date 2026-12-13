@@ -25,6 +25,19 @@ from orcexe.envfilter import child_env
 _active = ContextVar('orcexe_isolation', default=None)
 
 
+class CwdChanged(ValueError):
+    """The command directory is a link, missing, or no longer the directory its caller created."""
+
+    def __init__(self):
+        super().__init__('sandbox_cwd_changed')
+
+
+def identity(path):
+    """(st_dev, st_ino) of a directory, recorded by a caller before its first command there."""
+    info = os.lstat(path)
+    return info.st_dev, info.st_ino
+
+
 class StateTampered(ValueError):
     def __init__(self, detail=None):
         super().__init__('state_tampered')
@@ -121,7 +134,14 @@ def profile(checkout, temporary):
             '(allow file-write* (subpath ' + _quote(checkout)
             + ') (subpath ' + _quote(temporary) + ')\n'
             ' (literal "/dev/null") (literal "/dev/tty")'
-            ' (literal "/dev/dtracehelper") (subpath "/dev/fd"))\n')
+            ' (literal "/dev/dtracehelper") (subpath "/dev/fd"))\n'
+            # The roots stay in place: a command must not remove, rename, swap or
+            # replace its checkout or scratch with a link, which would move the next
+            # command's cwd and write grant elsewhere. Content, times, modes and
+            # xattrs of the roots stay writable (touch ., tar ./, xattr -w .); their
+            # flags (chflags) and owner do not.
+            '(deny file-write-unlink file-write-create file-write-flags file-write-owner'
+            ' (literal ' + _quote(checkout) + ') (literal ' + _quote(temporary) + '))\n')
 
 
 def snapshot(repo):
@@ -221,7 +241,20 @@ def annotate(result):
                 result['passed'] = False
 
 
-def run(argv, *, cwd, env, **kwargs):
+def run(argv, *, cwd, env, cwd_identity=None, **kwargs):
+    """Run argv in the OS sandbox with cwd as its checkout.
+
+    cwd must be a real directory, never a link, and when cwd_identity is given it
+    must still be that (st_dev, st_ino). An earlier sandboxed command must not have
+    replaced it and so moved this command's write grant (CwdChanged).
+    """
+    try:
+        info = os.lstat(cwd)
+    except OSError:
+        raise CwdChanged() from None
+    if (not stat.S_ISDIR(info.st_mode)
+            or cwd_identity is not None and (info.st_dev, info.st_ino) != tuple(cwd_identity)):
+        raise CwdChanged()
     session = _active.get()
     mode = backend()
     if session is not None:

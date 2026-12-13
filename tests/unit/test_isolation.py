@@ -327,7 +327,7 @@ class TaskIsolationTests(TaskFixture):
         code, result, _ = self.invoke()
         self.assertEqual((code, result['state']), (1, 'exhausted'), result)
         self.assertFalse(victim.exists())
-        self.assertIn('write outside checkout denied', self.briefs[1])
+        self.assertIn('write denied (outside the checkout, or to the checkout root itself)', self.briefs[1])
 
     def test_all_code_steps_snapshot_controls_and_use_sandbox_wrapper(self):
         real = isolation.run

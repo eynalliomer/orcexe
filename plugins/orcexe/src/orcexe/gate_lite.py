@@ -1037,11 +1037,11 @@ def declared_python(repo_path, base_commit, deadline=None, checkout=None):
     return None, "PATH"
 
 
-def _probe_python(interpreter, cwd, env, timeout, deadline):
+def _probe_python(interpreter, cwd, env, timeout, deadline, cwd_identity=None):
     """Run the interpreter inside the project sandbox: ("M.m", sys.executable) or None."""
     lines = []
     try:
-        probe = isolation.run([interpreter, '-c', _PYTHON_PROBE], cwd=str(cwd), env=env,
+        probe = isolation.run([interpreter, '-c', _PYTHON_PROBE], cwd=str(cwd), env=env, cwd_identity=cwd_identity,
                               on_line=lines.append, stall_s=None,
                               timeout_s=max(.001, min(timeout, deadline - time.monotonic())))
     except (OSError, subprocess.TimeoutExpired):
@@ -1053,7 +1053,8 @@ def _probe_python(interpreter, cwd, env, timeout, deadline):
     return None
 
 
-def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_path=True, checkout=None):
+def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_path=True, checkout=None,
+                   cwd_identity=None):
     """Resolve the interpreter python3/python commands must run with.
 
     Returns dict(declared, source, path, version, executable). path is None
@@ -1065,7 +1066,8 @@ def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_pa
     search = env.get("PATH", os.defpath)
     if declared is None:
         found = shutil.which("python3", path=search)
-        probed = _probe_python(found, cwd, env, timeout, deadline) if found and probe_path else None
+        probed = (_probe_python(found, cwd, env, timeout, deadline, cwd_identity)
+                  if found and probe_path else None)
         return dict(declared=None, source="PATH", path=None, which=found,
                     version=probed[0] if probed else None,
                     executable=probed[1] if probed else "unavailable")
@@ -1081,7 +1083,7 @@ def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_pa
     for candidate in candidates:
         if time.monotonic() >= deadline:
             break
-        probed = _probe_python(candidate, cwd, env, timeout, deadline)
+        probed = _probe_python(candidate, cwd, env, timeout, deadline, cwd_identity)
         if probed and probed[0] == declared:
             return dict(declared=declared, source=source, path=candidate, which=candidate,
                         version=declared, executable=probed[1])
@@ -1104,12 +1106,12 @@ def python_unavailable(argv, interpreter):
     return None
 
 
-def with_path_identity(interpreter, cwd, env, timeout, deadline):
+def with_path_identity(interpreter, cwd, env, timeout, deadline, cwd_identity=None):
     """Add the historical PATH python3 identity (probed once when undeclared)."""
     if interpreter is not None and interpreter["declared"] is None:
         return dict(interpreter, path_python=interpreter["executable"])
     found = shutil.which("python3", path=env.get("PATH", os.defpath))
-    probed = _probe_python(found, cwd, env, timeout, deadline) if found else None
+    probed = _probe_python(found, cwd, env, timeout, deadline, cwd_identity) if found else None
     if interpreter is None:
         interpreter = dict(declared=None, source="PATH", path=None, which=found,
                            version=probed[0] if probed else None,
@@ -1147,9 +1149,11 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
     if not commands:
         return "not_seen", "no_commands"
     env, _ = child_env()
+    # Recorded before the first command here; every later run must find the same directory.
+    pinned = isolation.identity(path)
     interpreter = with_path_identity(
-        project_python(repo_path, base, path, env, timeout, deadline) if repo_path is not None
-        else None, path, env, timeout, deadline)
+        project_python(repo_path, base, path, env, timeout, deadline, cwd_identity=pinned)
+        if repo_path is not None else None, path, env, timeout, deadline, pinned)
     safe_write_text(directory / "interpreters.log", redact_text(interpreters_log(interpreter)), mode=0o600)
     observations, missing = [], False
     for command in commands:
@@ -1186,7 +1190,7 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
                 output.append(line + "\n")
 
         limit = min(command_limit(command, timeout), remaining)
-        result = isolation.run(list(command.argv), cwd=str(path), env=env,
+        result = isolation.run(list(command.argv), cwd=str(path), env=env, cwd_identity=pinned,
                           timeout_s=limit, stall_s=None,
                           on_line=capture, on_stderr_line=capture,
                           kill_grace_s=min(0.1, timeout), max_line_bytes=1048576)
@@ -1214,7 +1218,7 @@ def _project(commands, path, directory, timeout, deadline, gate_dir=None, repo_p
             return "fail", command.id + ": " + (
                 "timeout ({:g}s)".format(round(limit, 3)) if result.status == "timeout"
                 else result.status if result.status != "exited"
-                else "exit_nonzero_or_incomplete") + ("; write outside checkout denied"
+                else "exit_nonzero_or_incomplete") + ("; write denied (outside the checkout, or to the checkout root itself)"
                     if re.search(r"PermissionError|Operation not permitted|Permission denied|Read-only file system", text, re.I) else "")
         missing = missing or bool(incomplete)
         observations.append(command.id + (": not_seen (log_observation_incomplete)" if incomplete else ": pass"))
