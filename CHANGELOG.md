@@ -1,5 +1,8 @@
 ## Unreleased
 
+### Antigravity never runs with the write profile.
+Measured 2026-12-13 (agy 1.5.29, decision 041): `--sandbox` puts only the shell tool in Seatbelt. agy's `write_file`/`read_file` reached outside the workspace, including the home directory, and `search_web` reached the network. The Gemini adapter now refuses the write profile before starting agy (`blocked`, warning `agy_write_unsafe`). The review profile is unchanged (`--mode plan`). Gemini still has no route in `roles.yaml`.
+
 ### An invalid manager reply gets one corrective call.
 
 - Known failures print `Hint: <meaning> -- <next step>` lines (at most three, deduplicated, ASCII) in the human reports of `run`, `task` and `doctor`, from the fourth experience-pack file `data/experience/failure-signatures.yaml` (closed `orcexe.failure_signatures.v1` schema; single-line bounded text; each entry has `id`, `match`, `meaning`, `hint`, `evidence`). Matches compare exact codes orcexe produces (run.v1 tool/status/warnings, task.v1 state/reason, env.v1 check ids), never model text. First entries: agy headless `permission_denied`, `auditor_unavailable`, `same_failure`, `exhausted`, `isolation_unavailable`. `task --json` adds `hints: [ids]` when one matches; `run`/`doctor` JSON are unchanged. Decision 040: routing, candidate order, attempts and acceptance never read the file (a test checks route, risky, task_l1 and planning); a malformed file is a visible warning line, not a crash.

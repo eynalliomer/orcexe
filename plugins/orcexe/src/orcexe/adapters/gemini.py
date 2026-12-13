@@ -184,6 +184,11 @@ class GeminiAdapter(Adapter):
         binary = self._binary()
         if req.profile == 'write' and root == Path(gitutil.main_worktree(req.workdir)):
             warnings.append('main_worktree_write_refused')
+        elif req.profile == 'write' and binary is not None and self._is_agy(binary):
+            # Decision 041 (measured 2026-12-13, agy 1.5.29): --sandbox wraps only the shell
+            # tool. write_file/read_file reached outside the workspace (home included) and
+            # search_web reached the network, so the write profile never starts agy.
+            warnings.append('agy_write_unsafe')
         elif binary is None:
             status = 'failed'
             warnings.append('binary_missing')
@@ -204,11 +209,9 @@ class GeminiAdapter(Adapter):
             if agy:
                 argv.extend(['--add-dir', str(brief_path.parent)])
                 argv.extend(['--print-timeout', '{}s'.format(max(1, int(math.ceil(req.timeout_s))))])
-                if req.profile == 'write':
-                    # agy 1.5.29: --sandbox network and outside-write limits are not measured.
-                    argv.append('--sandbox')
-                else:
-                    argv.extend(['--mode', 'plan'])
+                # Only the review profile reaches here (write is refused above). Plan mode
+                # denies reads outside the workspace and commands, but search_web stays open.
+                argv.extend(['--mode', 'plan'])
             recent = deque(maxlen=32)
             stream_error = False
             result_seen = False

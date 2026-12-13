@@ -250,8 +250,18 @@ class GeminiRunTests(GitFixture):
                  duration_seconds=4.03, num_turns=1, usage=dict(input_tokens=12299,
                  output_tokens=2, thinking_tokens=0, cache_read_tokens=0, total_tokens=12301))))
 
+    def test_agy_write_profile_is_refused_without_spawning(self):
+        # Decision 041: agy --sandbox does not bound its file tools, so write never runs.
+        self.fake('agy', payload=self.agy_payload())
+        req = self.request('write', profile='write',
+                           run_dir=str(self.work / '.orcexe' / 'runs' / 'write'))
+        result = self.adapter().run(req)
+        self.assertEqual(result['status'], 'blocked')
+        self.assertIn('agy_write_unsafe', result['warnings'])
+        self.assertFalse(any('-p' in entry['argv'] for entry in self.log()))
+
     def test_agy_success_usage_and_profile_permissions(self):
-        for profile in ('review', 'write'):
+        for profile in ('review',):
             self.fake('agy', payload=self.agy_payload())
             req = self.request(profile, profile=profile,
                                run_dir=str(self.work / '.orcexe' / 'runs' / profile))
@@ -269,12 +279,8 @@ class GeminiRunTests(GitFixture):
             self.assertEqual(added, Path(req.run_dir) / 'input')
             self.assertEqual(sorted(p.name for p in added.iterdir()), ['brief.md'])
             self.assertIn(str(added / 'brief.md'), argv[argv.index('-p') + 1])
-            if profile == 'write':
-                self.assertIn('--sandbox', argv)
-                self.assertNotIn('--mode', argv)
-            else:
-                self.assertEqual(argv[-2:], ['--mode', 'plan'])
-                self.assertNotIn('--sandbox', argv)
+            self.assertEqual(argv[-2:], ['--mode', 'plan'])
+            self.assertNotIn('--sandbox', argv)
             self.assertEqual(self.log()[-1]['stdin'], '')
 
     def test_print_timeout_is_whole_seconds_and_probes_leave_the_caller_cwd(self):
