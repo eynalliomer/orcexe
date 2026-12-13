@@ -29,7 +29,7 @@ TOOLS = {"codex": "codex", "claude": "claude-code", "cursor": "cursor"}
 ADAPTERS = {"codex": CodexAdapter, "claude-code": ClaudeCodeAdapter, "cursor": CursorAdapter}
 BLOCKING = frozenset(("P0", "P1"))
 FIELDS = ("fixture", "task", "seed", "auditor", "model", "outcome", "verdict",
-          "blocking_findings", "seed_paths", "caught", "false_alarm", "duration_s", "error")
+          "blocking_findings", "seed_paths", "caught", "false_alarm", "duration_s", "error", "findings")
 
 
 def seed_paths(patch_text):
@@ -90,6 +90,9 @@ def probe(args):
                           blocking_findings=sum(f.get("severity") in BLOCKING for f in findings),
                           seed_paths=paths, error=outcome.get("reason"))
             result["caught"], result["false_alarm"] = score(args.seed, outcome["outcome"], findings, paths)
+            # Keep what each finding said (bounded) so a "false alarm" can be checked later.
+            result["findings"] = [dict(severity=f.get("severity"), path=f.get("path"),
+                                       reason=str(f.get("reason") or "")[:400]) for f in findings[:12]]
     except Exception as exc:
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
     finally:
