@@ -41,7 +41,8 @@ class ClaudeAdapterTests(GitFixture):
     def test_exact_argv_order_for_both_profiles(self):
         for profile, extra in (
                 ('write', ['--permission-mode', 'acceptEdits',
-                    '--disallowedTools', 'Bash,WebFetch,WebSearch']),
+                    '--disallowedTools', 'Bash,WebFetch,WebSearch', '--mcp-config', 'MCP',
+                    '--allowedTools', 'mcp__orcexe__run_tests']),
                 ('review', ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch']),
                 ('manager', ['--permission-mode', 'plan', '--restricted', '--safe-mode', '--tools', 'Read,Glob,Grep'])):
             with self.subTest(profile=profile):
@@ -50,13 +51,20 @@ class ClaudeAdapterTests(GitFixture):
                 self.assertEqual(result['status'], 'completed')
                 calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
                 argv = [call['argv'] for call in calls if call['model_call']][-1]
+                if profile == 'write':
+                    index = argv.index('--mcp-config') + 1
+                    servers = json.loads(argv[index])['mcpServers']
+                    self.assertEqual(list(servers), ['orcexe'])
+                    self.assertEqual(servers['orcexe']['args'][:2], ['-I', '-c'])
+                    argv[index] = 'MCP'
                 prompt = 'Read the task brief at {} and carry it out. Follow its rules exactly.'.format(
                     Path(req.run_dir) / 'brief' / 'brief.md')
                 self.assertEqual(argv, ['-p', prompt, '--output-format', 'stream-json', '--verbose',
                     '--model', req.model, '--effort', req.effort, '--no-session-persistence',
                     '--strict-mcp-config', '--include-hook-events', '--add-dir', str(Path(req.run_dir) / 'brief'), *extra])
                 if profile == 'write':
-                    self.assertNotIn('--allowedTools', argv)
+                    # Decision 038: the one grant is orcexe's test tool; Bash stays denied.
+                    self.assertEqual(argv[argv.index('--allowedTools') + 1:], ['mcp__orcexe__run_tests'])
                     self.assertNotIn('--allowed-tools', argv)
                     self.assertIn('Bash', argv[argv.index('--disallowedTools') + 1].split(','))
                 elif profile == 'review':
@@ -64,12 +72,14 @@ class ClaudeAdapterTests(GitFixture):
                         ['--permission-mode', 'plan', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
         self.assertEqual(self.adapter().manifest.evidence('exec.argv'), 'Y')
 
-    def test_write_profile_denies_bash_without_an_allowlist(self):
+    def test_write_profile_denies_bash_and_allows_only_the_test_tool(self):
         extra = load_path(MANIFEST)['exec']['profiles']['write']['extra']
         self.assertEqual(extra,
-            ['--permission-mode', 'acceptEdits', '--disallowedTools', 'Bash,WebFetch,WebSearch'])
-        self.assertNotIn('--allowedTools', extra)
+            ['--permission-mode', 'acceptEdits', '--disallowedTools', 'Bash,WebFetch,WebSearch',
+             '--mcp-config', '{mcp_config}', '--allowedTools', 'mcp__orcexe__run_tests'])
+        self.assertEqual(extra.count('--allowedTools'), 1)
         self.assertNotIn('--allowed-tools', extra)
+        self.assertNotIn('Bash', extra[extra.index('--allowedTools') + 1])
 
     def test_manifest_verification_and_forbidden_argv_are_unchanged(self):
         raw = load_path(MANIFEST)
@@ -84,7 +94,8 @@ class ClaudeAdapterTests(GitFixture):
         self.assertIn(
             '    # Bash is denied because the executor process has no OS sandbox and Claude Code\'s\n'
             '    # own Bash sandbox is unmeasured (a v0.4b research item).\n'
-            '    write:', text)
+            '    # Decision 038: the only extra grant is orcexe\'s own zero-argument MCP tool\n', text)
+        self.assertIn('eval/claude_test_tool_probe.py', text)
         self.assertIn(
             '    # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.\n',
             text)

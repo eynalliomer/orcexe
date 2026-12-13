@@ -74,8 +74,12 @@ def _openai_check(check):
 
 
 def _anthropic_finish(check):
-    return ("\n# Before you finish\nRun " + _run(check) + " and keep going until it passes. "
-            "Quote the command and its result in your final message, then end with the "
+    # Decision 038: the Claude executor has no Bash. Its one way to run the gate's
+    # tests is orcexe's zero-argument run_tests tool, which runs this command in
+    # orcexe's OS sandbox; the gate still reruns the checks itself.
+    return ("\n# Before you finish\nRun the project's tests with the `run_tests` tool (no arguments; "
+            "orcexe runs " + _run(check) + " in its sandbox) and keep going until it passes. "
+            "Bash is not available. Quote the tool's result in your final message, then end with the "
             "ORCEXE_EXIT line.\n")
 
 

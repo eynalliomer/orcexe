@@ -19,7 +19,7 @@ import time
 
 from orcexe.adapters.base import (safe_write_text, safe_write_json, safe_append_jsonl, reserve_attempt, non_json_text)
 
-from orcexe import gitutil, proc, redact
+from orcexe import executor_tests, gitutil, proc, redact
 from orcexe.adapters.base import (Adapter, RunRequest, validate_run_result,
                                   _ARTIFACTS, _USAGE as _RESULT_USAGE, _require, _redact_final,
                                   _collect_final_redaction_warnings)
@@ -287,7 +287,8 @@ class ClaudeCodeAdapter(Adapter):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         (directory / "brief").mkdir(mode=0o700)
         values = dict(workdir=str(Path(req.workdir).resolve()), run_dir=str(directory),
-                      model=req.model, effort=req.effort, final=str(directory / "final.md"), prompt="Preflight")
+                      model=req.model, effort=req.effort, final=str(directory / "final.md"), prompt="Preflight",
+                      mcp_config=executor_tests.NO_SERVERS)
         argv = self.manifest.build_argv(req.profile, **{
             name: values[name] for name in self.manifest.placeholders(req.profile)})
         grants = []
@@ -367,7 +368,7 @@ class ClaudeCodeAdapter(Adapter):
         before_dirty = repository_files(gitutil.dirty(req.workdir))
         before_fingerprints = gitutil.fingerprints(req.workdir, before_dirty)
         status, warnings = "blocked", []
-        observed = None
+        observed = prepared = None
         extracted = {"final_text": "", "usage": {}, "model_actual": None}
         detected = {"version": None}
         # Always create the evidence artifacts, even for a refused write.
@@ -384,13 +385,6 @@ class ClaudeCodeAdapter(Adapter):
             _require(len(prompt) <= 600 and not prompt.startswith("-"), "brief pointer too long")
             values = dict(workdir=str(Path(req.workdir).resolve()), run_dir=str(directory),
                 model=req.model, effort=req.effort, final=paths["final_text_path"], prompt=prompt)
-            argv = self.manifest.build_argv(req.profile, **{
-                name: values[name] for name in self.manifest.placeholders(req.profile)})
-            detected = self.detect()
-            # A missing binary must produce a spawn_error, never fall back to a
-            # different CLI when an explicit binary override was requested.
-            argv[0] = detected["path"] or self._env.get(
-                "ORCEXE_BIN_" + req.tool.upper().replace("-", "_"), argv[0])
             recent, counts = deque(maxlen=32), Counter()
 
             # --output-format stream-json emits one complete JSON object per
@@ -418,12 +412,30 @@ class ClaudeCodeAdapter(Adapter):
                 _require(req.run_id not in self._active, "run_id already active")
                 self._active[req.run_id] = cancel_event
             try:
+                if "mcp_config" in self.manifest.placeholders(req.profile):
+                    # Decision 038: the write profile's only tool beyond file edits. A failure
+                    # here starts no server, so the executor simply has no test tool.
+                    try:
+                        prepared = executor_tests.prepare(req.workdir, directory, self._cache_path().parent)
+                        values["mcp_config"] = prepared.mcp_config
+                    except Exception:
+                        values["mcp_config"] = executor_tests.NO_SERVERS
+                        warnings.append("test_tool_unavailable")
+                argv = self.manifest.build_argv(req.profile, **{
+                    name: values[name] for name in self.manifest.placeholders(req.profile)})
+                detected = self.detect()
+                # A missing binary must produce a spawn_error, never fall back to a
+                # different CLI when an explicit binary override was requested.
+                argv[0] = detected["path"] or self._env.get(
+                    "ORCEXE_BIN_" + req.tool.upper().replace("-", "_"), argv[0])
                 observed = proc.run(argv, cwd=str(req.workdir), env=self._environment(),
                     timeout_s=req.timeout_s, stall_s=req.stall_s, on_line=on_line,
                     cancel_event=cancel_event, kill_grace_s=self._kill_grace_s)
             finally:
                 with self._lock:
                     del self._active[req.run_id]
+                executor_tests.discard(prepared)
+                prepared = None
             extracted = self._extract(list(recent))
             runner_status = {"timeout": "timeout", "stalled": "stalled",
                              "cancelled": "cancelled", "spawn_error": "failed"}

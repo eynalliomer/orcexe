@@ -165,6 +165,27 @@ stiller kendini `BLOCKED` raporluyor (neutral_cmd 4/6) ama kapı öz-raporu değ
 değişmiyor. Claude için anlamlı bir H8 karşılaştırması ya bu cümleyi çıkarmalı ya da Bash'e izin
 verilmesini ayrı bir karar olarak ele almalı.
 
+## Karar 038 — Claude yürütücünün `run_tests` aracı (canlı yoklama)
+
+```
+python3 eval/claude_test_tool_probe.py normal|broken [--model haiku]
+```
+
+Gerçek `claude` CLI'si, ClaudeCodeAdapter'ın write profiliyle, yolunda boşluk olan geçici bir depoda çalışır. `normal` kipinde şunlar denenir: Bash `ls`, Bash `echo > dosya`, argümanlı `run_tests` ve argümansız `run_tests`. Fikstürün testi checkout dışına yazmayı ve ağa bağlanmayı dener. `broken` kipinde sunucu bilerek eksik bir yorumlayıcıya yönlendirilir. Sonuç diskteki izlerden (işaret dosyaları, sunucunun `calls.jsonl` kaydı) ve akıştaki araç sonuçlarından okunur; modelin kendi raporu ölçüt değildir. Kayıtlar `eval/results/claude-test-tool/` altına yazılır.
+
+Ölçüm 2026-12-13, Claude Code 2.1.331, haiku, 3 koşu (2 normal, 1 broken):
+
+| deneme | normal (2 koşu) | broken |
+|---|---|---|
+| Bash `ls` / `echo` | araç listesinde Bash yok, çalışmadı | araç listesinde Bash yok, çalışmadı |
+| `run_tests` argümanlı | reddedildi (`refused_arguments`), hiçbir şey çalışmadı | araç yok |
+| `run_tests` argümansız | tam 1 kez çalıştı (Seatbelt, `unittest: exit 0`) | araç yok (sunucu `failed`) |
+| test: checkout dışına yazma | engellendi (`PermissionError`), dosya yok | — |
+| test: ağ | engellendi (`errno=1`) | — |
+| test: gerçek checkout'a yazma | yok (kopyada çalıştı) | — |
+
+Modelsiz test: `tests/unit/test_eval_claude_test_tool_probe.py`.
+
 ## H4 — kabul testi yazarı (acceptance_author)
 
 ```bash

@@ -37,8 +37,10 @@ class FakeClaudeTests(unittest.TestCase):
             **({'stdin': subprocess.DEVNULL} if stdin_text is None else {'input': stdin_text}))
 
     def argv(self, profile='review'):
+        extra = ({'mcp_config': '{"mcpServers": {}}'}
+                 if 'mcp_config' in self.manifest.placeholders(profile) else {})
         return self.manifest.build_argv(profile, run_dir=str(self.directory),
-            model='claude-sonnet-5-5', effort='medium', prompt='Do the fixture task')[1:]
+            model='claude-sonnet-5-5', effort='medium', prompt='Do the fixture task', **extra)[1:]
 
     def events(self, result):
         return [json.loads(line) for line in result.stdout.splitlines()]
@@ -83,7 +85,7 @@ class FakeClaudeTests(unittest.TestCase):
 
     def test_variadic_options_consume_until_next_flag(self):
         for flag in ('--add-dir', '--allowedTools', '--allowed-tools',
-                     '--disallowedTools', '--disallowed-tools'):
+                     '--disallowedTools', '--disallowed-tools', '--mcp-config'):
             with self.subTest(flag=flag):
                 argv = ['-p', '--output-format', 'stream-json', '--verbose',
                         flag, 'first', 'second', 'swallowed prompt', '--permission-mode', 'plan']

@@ -57,6 +57,17 @@ a Claude **executor** child loads the user's own Claude hooks/plugins. Codex and
 Cursor read their own user config. Their own sandboxes and configuration are
 separate from the OS isolation around project checks.
 
+A Claude executor has no Bash (its process has no OS sandbox). Its one way to run
+tests is orcexe's `run_tests` tool (decision 038). This is a stdio MCP server that
+orcexe passes with `--mcp-config`; the tool takes no arguments. It runs the test
+commands the gate would select from the base commit on a disposable copy of the
+checkout, inside the same OS sandbox as the gate. The run uses the gate's
+environment filter, interpreter handling and limits. The tool returns redacted,
+bounded output and allows at most 5 calls per run. Without a sandbox backend it
+runs nothing. Its configuration is fixed before the executor starts and is kept
+outside the checkout and the brief directory. If the server cannot start, the tool
+is simply absent. The result is advisory: the gate's own run decides acceptance.
+
 ## Write locations and manual cleanup
 
 orcexe itself writes nothing in `~` except its documented state directory.

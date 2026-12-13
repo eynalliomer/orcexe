@@ -182,17 +182,21 @@ def _block(label, value):
     return label + '\n' + fence + 'json\n' + data + '\n' + fence + '\n'
 
 
-def _feedback(attempt, checks):
+def _feedback(attempt, checks, *, tool=None):
     """Gate feedback for the next attempt; names a project-check failure plainly."""
     feedback = dict(attempt=attempt, verdict='failed', checks=checks)
     failed = next((c for c in checks if c['status'] in ('fail', 'not_seen')), None)
     if failed is not None and failed['id'] == 'project_checks':
         feedback['failed_check'] = dict(id=failed['id'], detail=failed['detail'])
+        # Decision 038: a Claude executor has no Bash; its only way to run the
+        # gate's tests is orcexe's run_tests tool. Other families keep their wording.
+        run = ('run the checks with the run_tests tool' if tool == 'claude-code'
+               else 'run the checks')
         feedback['guidance'] = (
             'The previous attempt failed in project checks (' + failed['detail'] + '). '
             'The worktree keeps your earlier edits and the next gate checks the whole '
-            'tree against the task base, so first re-check the current files and run '
-            'the checks; change only what is still wrong instead of rewriting.')
+            'tree against the task base, so first re-check the current files and ' + run
+            + '; change only what is still wrong instead of rewriting.')
     return feedback
 
 
@@ -1014,7 +1018,7 @@ def _judge_attempt(ctx, attempt):
             ctx.summary['diagnosis'] = {'class': failure, 'attempts': attempt, 'check': failure_check}
             return ctx.finish('diagnosing', 'same_failure', {'class': failure, 'attempts': attempt})
         ctx.classes.append(failure)
-    ctx.feedback = _feedback(attempt, gate['checks'])
+    ctx.feedback = _feedback(attempt, gate['checks'], tool=ctx.selection['tool'])
     if audit_findings:
         # Untrusted auditor findings for the next attempt (T57 §3.3).
         ctx.feedback['audit_findings'] = audit_findings

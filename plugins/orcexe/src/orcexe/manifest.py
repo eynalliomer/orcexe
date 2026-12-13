@@ -7,6 +7,7 @@ code rule, its read-only assertion cannot be trusted.
 """
 
 from dataclasses import dataclass
+import json
 import os
 import re
 from types import MappingProxyType
@@ -19,7 +20,7 @@ GLOBAL_FORBIDDEN_ARGV = (
     "--yolo", "--force", "danger-full-access", "bypassPermissions", "--bare",
     "--full-auto", "--dangerously-*",
 )
-_PLACEHOLDERS = frozenset(("workdir", "run_dir", "model", "effort", "final", "prompt"))
+_PLACEHOLDERS = frozenset(("workdir", "run_dir", "model", "effort", "final", "prompt", "mcp_config"))
 _REQUIRED_PLACEHOLDERS = ("workdir", "model", "prompt")
 _FAMILIES = {"codex": "openai", "claude-code": "anthropic", "cursor": "cursor"}
 _REVIEW_RULES = {"codex": ("-s", "read-only"), "claude-code": ("--permission-mode", "plan"),
@@ -605,6 +606,15 @@ class Manifest:
             if name == "prompt":
                 if len(value) > 8000:
                     _fail(path, "prompt exceeds 8,000 characters")
+            elif name == "mcp_config":
+                # orcexe's own MCP server list (executor_tests), passed as one JSON argument.
+                try:
+                    parsed = json.loads(value)
+                except ValueError:
+                    parsed = None
+                if (not isinstance(parsed, dict) or set(parsed) != {"mcpServers"}
+                        or not isinstance(parsed["mcpServers"], dict)):
+                    _fail(path, "expected a JSON object with only mcpServers")
             elif name in ("workdir", "run_dir", "final"):
                 if not os.path.isabs(value):
                     _fail(path, "expected an absolute path")

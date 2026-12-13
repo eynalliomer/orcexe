@@ -38,7 +38,18 @@ exec:
   profiles:
     # Bash is denied because the executor process has no OS sandbox and Claude Code's
     # own Bash sandbox is unmeasured (a v0.4b research item).
-    write: {extra: [--permission-mode, acceptEdits, --disallowedTools, 'Bash,WebFetch,WebSearch']}
+    # Decision 038: the only extra grant is orcexe's own zero-argument MCP tool
+    # (executor_tests.py), which runs the gate's test commands from the base commit
+    # inside orcexe's OS sandbox. An exact Bash(<command>) grant was measured
+    # (2026-12-13, Claude Code 2.1.331, haiku) to let `<command> && echo x`, ls, cat
+    # and, under acceptEdits, touch in the checkout run, so Bash stays denied. If the
+    # server cannot start, the tool is simply absent (measured by
+    # eval/claude_test_tool_probe.py). --permission-prompts none and
+    # --setting-sources '' also worked in that measurement but are not added: the
+    # first is unverified on min_version 2.1.310, and the second would drop the
+    # user's hooks/plugins that executors load today; neither is needed while Bash
+    # stays denied and --strict-mcp-config admits only this server.
+    write: {extra: [--permission-mode, acceptEdits, --disallowedTools, 'Bash,WebFetch,WebSearch', --mcp-config, '{mcp_config}', --allowedTools, 'mcp__orcexe__run_tests']}
     # Plan mode alone permits Bash; explicitly deny execution and web tools.
     review: {extra: [--permission-mode, plan, --disallowedTools, 'Bash,WebFetch,WebSearch'], read_only: true}
     # T38c provenance: Claude Code 2.1.310, local --version/--help rechecked 2026-11-19.
