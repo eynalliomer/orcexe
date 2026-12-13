@@ -28,7 +28,8 @@ class ForbiddenArgvTests(PrivateHomes):
                 for profile in manifest.data["exec"]["profiles"]:
                     values = dict(workdir=directory, run_dir=directory, final=directory + "/final.md",
                                   model="representative-model", effort=manifest.data["exec"]["effort"]["values"][0],
-                                  prompt="Read the brief and finish the task.")
+                                  prompt="Read the brief and finish the task.",
+                                  mcp_config='{"mcpServers": {}}')
                     needed = manifest.placeholders(profile)
                     def build(candidate):
                         return manifest.build_argv(profile, **{key: candidate[key] for key in needed})
@@ -41,7 +42,9 @@ class ForbiddenArgvTests(PrivateHomes):
                         hostile = ([value for value in attacks if name != "prompt" or value.startswith("-")]
                                    + ["--dangerously-skip-permissions", "--yolo", "--force=x"]
                                    if name in ("model", "prompt") else ["-hostile-workdir"]
-                                   if name in ("workdir", "run_dir", "final") else ["--yolo"])
+                                   if name in ("workdir", "run_dir", "final") else
+                                   ["--yolo", '{"mcpServers": {}, "x": "--yolo"}', "[]"]
+                                   if name == "mcp_config" else ["--yolo"])
                         for value in hostile:
                             with self.subTest(manifest=path.name, profile=profile, name=name, value=value):
                                 candidate = dict(values, **{name: value})
@@ -91,7 +94,7 @@ class PromptOperandTests(SecurityFixture):
                     values = dict(workdir=directory, run_dir=directory,
                                   final=directory + "/final.md", model="model",
                                   effort=manifest.data["exec"]["effort"]["values"][0],
-                                  prompt="bypassPermissions")
+                                  prompt="bypassPermissions", mcp_config='{"mcpServers": {}}')
                     needed = manifest.placeholders(profile)
                     argv = manifest.build_argv(profile, **{key: values[key] for key in needed})
                     self.assertEqual(sum(token.count(values["prompt"]) for token in argv), 1)
