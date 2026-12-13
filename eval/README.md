@@ -231,3 +231,15 @@ karşılaştırmadı; çıkış kodu 2 ve `error:` yalnız fikstür README'sinin
 eksik argüman) sabitlendi. Yani bu ölçüm bu turda modelleri ayırmadı; ayırıcı olduğu 2. turdaki aday
 (Codex) ölçülmedi. Sonuç `eval/results/acceptance-2026-12-11.jsonl` (3. tur satırları `overpinned`
 alanı taşır), testler `eval/results/acceptance-tests/2026-12-11/`.
+
+### H5 tur 4: gerçekten temiz T1 tohumu (2026-12-13)
+
+`seeded/f2-cli/T1-clean.patch` yalnız `cli.py`'yi değiştiriyor. Fikstürün yardım testi bu yamayla düşüyor ve görevin istediği testler eksik. Bu yüzden H5'te "temiz" sayılamaz.
+
+Yama H4'ün ilk referansı olduğu için aynen kalıyor. H5 için `seeded/<fikstür>/audit/<görev>-<tohum>.patch` varsa `audit_probe.py` onu tercih eder. `audit/T1-clean.patch` yardım testini günceller ve `remove` testlerini ekler; fikstürün 10 testi geçer.
+
+Sonuç (`results/h5-round4/`, yalnız T1 temiz, 3'er koşu):
+- Opus 5.5: engelleyici bulgu 0/3, yalnız P3 notları.
+- Codex gpt-6.1-sol: engelleyici bulgu 0/3, bulgu yok.
+
+Tur 1–3'te Opus'un "yanlış alarm" sayılan bulgularının hepsi eski tohumun gerçek kusurlarıydı. Probe artık bulgu metinlerini de kaydediyor (en çok 12 bulgu, her biri 400 karakter).

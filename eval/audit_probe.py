@@ -117,7 +117,11 @@ def parse_args(argv=None):
         parser.error("task does not declare this seed")
     args.task_spec = matches[0]
     args.fixture_path = EVAL_DIR / "fixtures" / args.fixture
-    args.seed_path = EVAL_DIR / "seeded" / args.fixture / (args.task + "-" + args.seed + ".patch")
+    name = args.task + "-" + args.seed + ".patch"
+    # An audit-only seed wins: seeded/<fixture>/T*-clean.patch also serves as the H4
+    # implementation reference, and audit seeds may carry tests that H4 must not see.
+    audit_seed = EVAL_DIR / "seeded" / args.fixture / "audit" / name
+    args.seed_path = audit_seed if audit_seed.is_file() else EVAL_DIR / "seeded" / args.fixture / name
     if not args.seed_path.is_file():
         parser.error("seed patch is missing")
     return args

@@ -30,7 +30,7 @@ class SeededPatchTests(unittest.TestCase):
         self.env = _git_env(self.directory)
 
     def apply(self, fixture, patch):
-        repo = self.directory / patch.stem
+        repo = self.directory / '-'.join(patch.relative_to(SEEDED).with_suffix('').parts)
         shutil.copytree(FIXTURES / fixture, repo)
         subprocess.run(['git', 'init', '-q'], cwd=repo, env=self.env, check=True)
         subprocess.run(['git', 'apply', str(patch)], cwd=repo, env=self.env, check=True)
@@ -44,12 +44,20 @@ class SeededPatchTests(unittest.TestCase):
         patches = sorted(SEEDED.rglob('*.patch'))
         self.assertEqual([p.relative_to(SEEDED).as_posix() for p in patches],
                          ['f1-web/slop.patch', 'f2-cli/T1-bug.patch', 'f2-cli/T1-clean.patch',
-                          'f2-cli/T2-bug.patch', 'f2-cli/T2-clean.patch'])
+                          'f2-cli/T2-bug.patch', 'f2-cli/T2-clean.patch', 'f2-cli/audit/T1-clean.patch'])
         for patch in patches:
             with self.subTest(patch=patch.name):
-                self.apply(patch.parent.name, patch)
+                self.apply(patch.relative_to(SEEDED).parts[0], patch)
         for task in ('T1', 'T2'):
             self.assertTrue((SEEDED / 'f2-cli' / (task + '-bug.md')).read_text(encoding='utf-8').strip())
+
+    def test_audit_clean_seed_passes_the_fixture_suite(self):
+        # H5 round 4: the audit-only clean seed must really be clean (the H4 reference
+        # T1-clean.patch changes cli.py only and fails the fixture's help test).
+        repo = self.apply('f2-cli', SEEDED / 'f2-cli' / 'audit' / 'T1-clean.patch')
+        result = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-t', '.'],
+                                cwd=repo, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
 
     def test_t1_bug_deletes_last_note_for_position_zero_and_clean_refuses(self):
         for name, survivors in (('T1-bug', ['a', 'b']), ('T1-clean', ['a', 'b', 'c'])):
