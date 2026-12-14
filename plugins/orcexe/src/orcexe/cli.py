@@ -289,6 +289,8 @@ def main(argv=None):
     intake_parser = subcommands.add_parser("intake", help="Inspect committed project metadata offline")
     intake_parser.add_argument("--repo", default=None)
     intake_parser.add_argument("--json", action="store_true")
+    intake_parser.add_argument("--verify", action="store_true",
+                               help="Also run the gate's checks once at HEAD in the macOS sandbox")
     history_parser = subcommands.add_parser("history", help="Inspect committed history and direction sources")
     history_parser.add_argument("--repo", default=None)
     history_parser.add_argument("--json", action="store_true")

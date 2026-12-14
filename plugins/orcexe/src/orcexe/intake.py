@@ -798,6 +798,24 @@ def intake_command(args):
         print(json.dumps({'error': 'Intake could not inspect repository'}) if args.json
               else 'Intake could not inspect repository')
         return 2
-    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json
-          else 'Wrote .orcexe/intake/u1.json')
-    return 0
+    if not getattr(args, 'verify', False):
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json
+              else 'Wrote .orcexe/intake/u1.json')
+        return 0
+    from orcexe import verify
+    if not args.json:
+        print('Wrote .orcexe/intake/u1.json')
+        print('Running the gate\'s checks at HEAD in the sandbox; this can take as long as the test suite.',
+              flush=True)
+    try:
+        main, result = verify.run(args.repo or Path.cwd())
+        if main is not None:
+            verify.write(main, result)
+    except (OSError, IntakeError, gitutil.GitError):
+        print(json.dumps({'error': 'Verify could not run'}) if args.json else 'Verify could not run')
+        return 2
+    if args.json:
+        print(json.dumps(dict(report, verify=result), ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print('\n'.join(verify.text(result) + (['Wrote .orcexe/intake/verify.json'] if main else [])))
+    return verify.exit_code(result)

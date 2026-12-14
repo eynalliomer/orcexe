@@ -317,7 +317,24 @@ only hook declaration names. Python 3.9/3.10 use a conservative TOML subset;
 unsupported constructs are also unseen. An unborn repository produces empty
 evidence with `no_head`; a non-repository exits 2. This internal command is not
 part of the plugin command menu.
-Onboarding does not execute project code; commands are verified by the first task's gate.
+Plain onboarding does not execute project code; commands are verified by the first task's gate.
+
+`orcexe intake --verify` (macOS only) also runs the gate's own checks once at HEAD,
+so you learn before the first task whether they work on this machine. It runs
+exactly the commands the gate would run (the base commit's definitions plus the
+main worktree's `.orcexe/commands.yaml`, lint and type checks included) with the
+gate's limits and declared Python, in a fresh raw-blob checkout of HEAD (no
+filters, hooks or working-tree changes). They run under the executor test tool's
+read-restricted Seatbelt profile: no home or credential reads, no reads of the
+repository itself outside the copy (except main's `node_modules`, linked as in the
+gate), no network, writes only inside the copy and scratch. Each command reads `passed`, `failed` or `not run (<reason>)`; command
+output is never kept or shown (run a failing command yourself to see why). The
+record is `.orcexe/intake/verify.json` (`orcexe.verify.v1`: HEAD, sandbox, overall
+`passed`/`failed`/`incomplete`/`not_run`, per-check status). Exit 0 when every check
+passed, 1 otherwise, 7 (`unsupported`) on Linux and Windows, where nothing is
+inspected or run and no record is written. `--json` adds the record under
+`verify`. Processes a check leaves behind are never signalled; they stay in their
+sandbox. The result is advisory: each task's gate still decides acceptance.
 
 `orcexe map [--repo PATH] [--json] [--tool claude-code] [--model M] [--full]`
 refreshes U1, slop, and U2/U3, then makes at most one dedicated manager-profile call with a

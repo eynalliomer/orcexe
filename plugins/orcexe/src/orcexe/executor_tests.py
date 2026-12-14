@@ -120,27 +120,18 @@ def _inside(path, root):
     return path == root or root in path.parents
 
 
-def _config(checkout):
-    """Everything a call may use, read from trusted Git metadata before the executor starts."""
-    config = dict(schema=SCHEMA, checkout=str(checkout), main=None, base_commit=None, commands=[],
-                  python=dict(declared=None, source='PATH'), command_timeout_s=COMMAND_TIMEOUT_S,
-                  total_timeout_s=TOTAL_TIMEOUT_S, max_calls=MAX_CALLS, error=None)
+def empty_config(checkout=None, max_calls=MAX_CALLS):
+    return dict(schema=SCHEMA, checkout=None if checkout is None else str(checkout), main=None,
+                base_commit=None, commands=[], python=dict(declared=None, source='PATH'),
+                command_timeout_s=COMMAND_TIMEOUT_S, total_timeout_s=TOTAL_TIMEOUT_S,
+                max_calls=max_calls, error=None)
+
+
+def gate_config(config, main, base, select):
+    """Fill config with the gate's commands for base (``select`` narrows them), its limits and Python."""
+    config.update(main=str(main), base_commit=base)
     try:
-        main = Path(gitutil.main_worktree(checkout)).resolve()
-        config['main'] = str(main)
-        # The gate's base is the managed worktree's creation receipt; an unmanaged
-        # worktree (manual `orcexe run`) uses HEAD as observed before the executor starts.
-        base = next((w.base_commit for w in worktree.list_managed(main)
-                     if Path(w.path).resolve() == checkout), None) or gitutil.head(checkout)
-        if not base:
-            raise ValueError('unborn')
-        config['base_commit'] = base
-    except Exception:
-        config['error'] = 'base_unavailable'
-        return config
-    from orcexe import task_l0
-    try:
-        selected = task_l0.test_commands(gate_lite._commands(gate_lite.detect_commands(main, base)))
+        selected = select(gate_lite._commands(gate_lite.detect_commands(main, base)))
     except gate_lite._ConfigError as error:
         config['error'] = 'commands_invalid: ' + redact_text(str(error))[:100]
         return config
@@ -156,6 +147,25 @@ def _config(checkout):
         except Exception:
             config['error'] = 'python_declaration_unavailable'
     return config
+
+
+def _config(checkout):
+    """Everything a call may use, read from trusted Git metadata before the executor starts."""
+    config = empty_config(checkout)
+    try:
+        main = Path(gitutil.main_worktree(checkout)).resolve()
+        config['main'] = str(main)
+        # The gate's base is the managed worktree's creation receipt; an unmanaged
+        # worktree (manual `orcexe run`) uses HEAD as observed before the executor starts.
+        base = next((w.base_commit for w in worktree.list_managed(main)
+                     if Path(w.path).resolve() == checkout), None) or gitutil.head(checkout)
+        if not base:
+            raise ValueError('unborn')
+    except Exception:
+        config['error'] = 'base_unavailable'
+        return config
+    from orcexe import task_l0
+    return gate_config(config, main, base, task_l0.test_commands)
 
 
 def _sweep(root):
@@ -529,33 +539,38 @@ def _remove(path):
         pass
 
 
-def run_tests(config, directory, call, cancel=None):
-    """(text, is_error, {command id: result}). Never runs anything without an OS sandbox backend."""
-    head = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance;',
-            'only passed/failed is shown, never command output)']
+def check(config, directory, copier=None, cancel=None):
+    """(error, backend, notes, {command id: result}); never runs anything without an OS sandbox backend.
+
+    copier(scratch, deadline) returns (copy directory, notes); the default copies the
+    executor's checkout. ``orcexe intake --verify`` passes the gate's raw-blob base
+    checkout instead. error is None when every command got a result.
+    """
     if config.get('error'):
-        return '\n'.join(head + ['not run: ' + config['error']]), True, {}
+        return config['error'], None, [], {}
     backend = isolation.backend()
     if backend == 'none':
-        return '\n'.join(head + ['not run: no OS sandbox backend (' + isolation.unavailable_reason()
-                                 + '); orcexe never runs project code outside its sandbox']), True, {}
+        return ('no OS sandbox backend (' + isolation.unavailable_reason()
+                + '); orcexe never runs project code outside its sandbox'), None, [], {}
     commands = config['commands']
     if not commands:
-        return '\n'.join(head + ['not run: the base commit defines no test command the gate would run']), True, {}
-    checkout, main = Path(config['checkout']), Path(config['main'])
+        return 'the base commit defines no test command the gate would run', None, [], {}
+    main = Path(config['main'])
+    if copier is None:
+        checkout = Path(config['checkout'])
+
+        def copier(scratch, deadline):
+            return _copy(checkout, main, scratch / 'checkout', deadline)
     deadline = time.monotonic() + config['total_timeout_s']
-    head.append('sandbox: {} (read-restricted); base: {}; call {} of {}'.format(
-        backend, config['base_commit'][:12], call, config['max_calls']))
-    lines, failed, results = [], False, {}
+    results, notes = {}, []
     scratch = Path(tempfile.mkdtemp(prefix='copy-', dir=str(directory))).resolve()
     try:
         try:
-            copy, notes = _copy(checkout, main, scratch / 'checkout', deadline)
+            copy, notes = copier(scratch, deadline)
         except Exception as error:
             reason = str(error) if isinstance(error, ValueError) else 'checkout_copy_failed'
-            return '\n'.join(head + ['not run: ' + redact_text(reason)[:100]]), True, {}
+            return redact_text(reason)[:100], backend, [], {}
         identity = isolation.identity(copy)
-        head.extend('copy: ' + note for note in notes)
         env = child_env()[0]
         python_config = config['python']
         interpreter = None
@@ -568,9 +583,9 @@ def run_tests(config, directory, call, cancel=None):
         reads, files, refused = _toolchain(commands, env, interpreter, deadline, main)
         sandbox = dict(reads=reads, read_files=files, cwd_identity=identity)
         true = '/usr/bin/true' if os.path.exists('/usr/bin/true') else '/bin/true'
-        check = isolation.run([true], cwd=str(copy), env=env, **sandbox, timeout_s=30, stall_s=None)
-        if check.status != 'exited' or check.returncode != 0:
-            return '\n'.join(head + ['not run: the read-restricted sandbox cannot start here']), True, {}
+        probe = isolation.run([true], cwd=str(copy), env=env, **sandbox, timeout_s=30, stall_s=None)
+        if probe.status != 'exited' or probe.returncode != 0:
+            return 'the read-restricted sandbox cannot start here', backend, notes, {}
         for command in commands:
             if cancel is not None and cancel.is_set():
                 status = 'not run (cancelled)'
@@ -584,16 +599,29 @@ def run_tests(config, directory, call, cancel=None):
                 except isolation.CwdChanged:
                     status = 'failed'   # an earlier command replaced the copy
             results[command['id']] = status
-            failed = failed or status != 'passed'
-            lines.append('{}: {}'.format(command['id'], status))
     finally:
         # The commands may leave ACLs, flags or modes (or a process still writing)
         # that make removal fail; that never replaces the per-command results (review 4, P3-a).
         _remove(scratch)
-    text = '\n'.join(head + lines)
+    return None, backend, notes, results
+
+
+def run_tests(config, directory, call, cancel=None):
+    """(text, is_error, {command id: result}). Never runs anything without an OS sandbox backend."""
+    lines = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance;',
+             'only passed/failed is shown, never command output)']
+    error, backend, notes, results = check(config, directory, cancel=cancel)
+    if backend is not None:
+        lines.append('sandbox: {} (read-restricted); base: {}; call {} of {}'.format(
+            backend, config['base_commit'][:12], call, config['max_calls']))
+    lines.extend('copy: ' + note for note in notes)
+    if error is not None:
+        return '\n'.join(lines + ['not run: ' + error]), True, {}
+    lines.extend('{}: {}'.format(key, value) for key, value in results.items())
+    text = '\n'.join(lines)
     if len(text) > OUTPUT_CHARS:
         text = text[:OUTPUT_CHARS - 40] + '\n[orcexe: output cut at the limit]'
-    return text, failed, results
+    return text, any(value != 'passed' for value in results.values()), results
 
 
 # -- MCP server ---------------------------------------------------------------------------------

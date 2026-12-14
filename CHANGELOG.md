@@ -1,5 +1,13 @@
 ## Unreleased
 
+### Onboarding can check the project's own checks in the sandbox (`orcexe intake --verify`, 0.6c).
+
+- macOS only (decisions 036 Q3, 043). On Linux and Windows the command says `unsupported` (exit 7); nothing is inspected or run and no record is written (decision 025: no filtering promises without OS isolation).
+- It runs exactly the commands the gate would run for a task on HEAD, lint and type checks included, with the gate's limits and declared Python. They run in a fresh raw-blob checkout of HEAD built by the gate's own `_checkout`: no filters, hooks or working-tree changes, and the user's `node_modules` linked as in the gate.
+- The commands run under the executor test tool's read-restricted Seatbelt profile (decision 038): no home or credential reads, no repository reads outside the copy except main's `node_modules`, no network, writes only inside the copy and scratch. A missing sandbox backend means `not run`; there is no fallback.
+- Each command reads `passed`, `failed` or `not run (<reason>)`, never its output. The record is `.orcexe/intake/verify.json` (`orcexe.verify.v1`). Exit 0 when every check passed, otherwise 1; `--json` adds the record under `verify`.
+- `executor_tests.check` is now the shared runner; `run_tests` formats its result unchanged. `gate_config` fills a config from the gate's commands for a base.
+
 ### Gate commands can no longer move the next command's directory.
 
 - A project command could delete its checkout and leave a symlink in its place. The next command in the same checkout (gate project checks, L0 base and red-first runs) then ran, with write access, wherever the link pointed. This was verified on main with scratch canaries: the second command wrote outside the copy. Through a repository's own git config or hooks, that could reach code that runs unsandboxed.
