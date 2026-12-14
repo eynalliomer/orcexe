@@ -29,9 +29,13 @@ commands. Instead Claude Code starts this module as a stdio MCP server
 - The tool returns no command output, only one word per command: ``passed``,
   ``failed`` or ``not run`` with a reason orcexe chose before the command ran
   (decision 038, final form). A command's exit code, timeout, output or a copy it
-  replaced all read as ``failed``. Code under test can therefore signal at most
-  one bit per command and call (MAX_CALLS calls) back to the model: the channel
-  a gate run's full-read tests could otherwise fill (re-review 3, P1-B).
+  replaced all read as ``failed``. Code under test can therefore signal only a few
+  states per command and call back to the model (an earlier command can also turn
+  a later one into an interpreter or total-budget ``not run``): about two bits per
+  command, MAX_CALLS calls. That bounds what a gate run's full-read tests could pass
+  along (re-review 3, P1-B); review 4 verified such hand-over channels exist on
+  macOS (POSIX semaphores, flock on a shared readable file, TCP port binding), so
+  the bound is the output, not the profile.
 - Nothing kills processes outside the call. Commands that escape the process
   group (setsid, double fork) stay in their read-restricted, network-free sandbox,
   with no output channel; a removed scratch directory leaves them nothing to
@@ -52,6 +56,7 @@ from pathlib import Path
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -330,6 +335,14 @@ def _allowed_read(path):
     return not any(_inside(path, d) for d in directories) and path not in files
 
 
+def _project_root(path):
+    """Why a derived read is a project checkout (.git or .env inside), or None (review 4, P3-d)."""
+    for name in ('.git', '.env'):
+        if os.path.lexists(Path(path) / name):
+            return 'project root with ' + name + ': ' + str(path)
+    return None
+
+
 def _home_entry_problem(path):
     """Why a derived directory under a home is too broad to read, or None (re-review P2).
 
@@ -339,15 +352,12 @@ def _home_entry_problem(path):
     resolved = Path(path).resolve()
     home = _home_of(resolved)
     if home is None:
-        return None if _allowed_read(resolved) else 'not an allowed read: ' + str(resolved)
+        return _project_root(resolved) if _allowed_read(resolved) else 'not an allowed read: ' + str(resolved)
     if not _allowed_read(resolved):
         return 'credential or home location: ' + str(resolved)
     if len(resolved.relative_to(home).parts) < 2:
         return 'bare home subdirectory: ' + str(resolved)
-    for name in ('.git', '.env'):
-        if os.path.lexists(resolved / name):
-            return 'project root with ' + name + ': ' + str(resolved)
-    return None
+    return _project_root(resolved)
 
 
 def _python_paths(executable, env, deadline):
@@ -384,6 +394,9 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
             prefix = str(_prefix(found))
             if not _allowed_read(prefix):
                 return 'toolchain prefix is a home directory or above it: ' + prefix
+            problem = _project_root(prefix)
+            if problem:
+                return 'toolchain prefix ' + problem
             wanted.add(prefix)
         else:
             files.add(real)
@@ -406,7 +419,7 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
             else:
                 for prefix in paths[:4]:
                     if _home_of(prefix) is None:
-                        if _allowed_read(prefix):
+                        if _allowed_read(prefix) and _project_root(prefix) is None:
                             wanted.add(prefix)
                     elif os.path.isfile(os.path.join(prefix, 'pyvenv.cfg')):
                         files.add(os.path.join(prefix, 'pyvenv.cfg'))
@@ -471,6 +484,27 @@ def _run_command(command, copy, env, interpreter, config, deadline, cancel, sand
     return 'passed' if result.status == 'exited' and result.returncode == 0 else 'failed'
 
 
+def _remove(path):
+    """Best-effort removal of a call's scratch; never raises.
+
+    The commands may have left a mode-0 directory, an ACL or a user flag in the copy;
+    reset those first (never following links), then remove what can be removed.
+    """
+    steps = [['/bin/chmod', '-R', 'u+rwx', str(path)]]
+    if sys.platform == 'darwin':
+        steps += [['/usr/bin/chflags', '-R', 'nouchg', str(path)], ['/bin/chmod', '-R', '-N', str(path)]]
+    for argv in steps:
+        try:
+            subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def run_tests(config, directory, call, cancel=None):
     """(text, is_error, {command id: result}). Never runs anything without an OS sandbox backend."""
     head = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance;',
@@ -489,8 +523,8 @@ def run_tests(config, directory, call, cancel=None):
     head.append('sandbox: {} (read-restricted); base: {}; call {} of {}'.format(
         backend, config['base_commit'][:12], call, config['max_calls']))
     lines, failed, results = [], False, {}
-    with tempfile.TemporaryDirectory(prefix='copy-', dir=str(directory)) as raw:
-        scratch = Path(raw).resolve()
+    scratch = Path(tempfile.mkdtemp(prefix='copy-', dir=str(directory))).resolve()
+    try:
         try:
             copy, notes = _copy(checkout, main, scratch / 'checkout', deadline)
         except Exception as error:
@@ -528,6 +562,10 @@ def run_tests(config, directory, call, cancel=None):
             results[command['id']] = status
             failed = failed or status != 'passed'
             lines.append('{}: {}'.format(command['id'], status))
+    finally:
+        # The commands may leave ACLs, flags or modes (or a process still writing)
+        # that make removal fail; that never replaces the per-command results (review 4, P3-a).
+        _remove(scratch)
     text = '\n'.join(head + lines)
     if len(text) > OUTPUT_CHARS:
         text = text[:OUTPUT_CHARS - 40] + '\n[orcexe: output cut at the limit]'
@@ -619,7 +657,8 @@ class _Server:
             try:
                 text, failed, results = run_tests(self.config, self.directory, number, self.cancel)
             except Exception as error:
-                text, failed, results = 'not run: internal error ({})'.format(type(error).__name__), True, {}
+                # A fixed text: an exception type could be chosen by the commands (review 4, P3-a).
+                text, failed, results = 'not run: internal error', True, {}
             self.log('finished', call=number, failed=failed, results=results)
             self.active = None
             self.reply(ident, text, failed)
@@ -681,7 +720,19 @@ class _Server:
         return 0
 
 
+def _absolute_path_only(environ):
+    """Drop empty and relative PATH entries: Claude Code starts this server in the checkout,
+    so such an entry would find a binary the executor wrote (review 4, P2)."""
+    entries = [p for p in environ.get('PATH', '').split(os.pathsep) if p and os.path.isabs(p)]
+    environ['PATH'] = os.pathsep.join(entries) if entries else os.defpath
+
+
 def serve(config_path, digest, incoming=None, outgoing=None):
+    _absolute_path_only(os.environ)
+    try:
+        os.chdir('/')   # never resolve a relative lookup against the executor's checkout
+    except OSError:
+        pass
     server = _Server(config_path, digest, incoming or sys.stdin.buffer, outgoing or sys.stdout.buffer)
 
     def stop(*_):

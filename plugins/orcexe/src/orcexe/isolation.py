@@ -212,7 +212,8 @@ def restricted_profile(checkout, temporary, reads, read_files=()):
     Credential locations under every home and package-manager state are denied last,
     so no allowed prefix can reopen them. Signals and process information reach only
     this sandbox; other processes' arguments and environments (kern.procargs*) are
-    unreadable; POSIX and System V shared memory are denied (no channel between calls).
+    unreadable; POSIX and System V shared memory are denied. Semaphores, flock and port
+    binding still reach other processes, so this profile alone is not a channel barrier.
     """
     allowed = sorted({str(Path(p)) for p in SYSTEM_READS} | {str(Path(p).resolve()) for p in reads}
                      | {str(Path(checkout).resolve()), str(Path(temporary).resolve())})

@@ -301,6 +301,40 @@ class ResultTests(ExecutorTestsFixture):
         self.assertNotIn('output', executor_tests.TOOL_SPEC['inputSchema'])
         self.assertIn('never its output', executor_tests.TOOL_SPEC['description'])
 
+    def test_cleanup_failure_keeps_the_results(self):
+        # Review 4, P3-a: an undeletable copy must not replace the per-command lines.
+        with mock.patch.object(executor_tests.shutil, 'rmtree', side_effect=PermissionError('x')):
+            text, failed, results, _ = self.run_with()
+        self.assertEqual(results, {'unittest': 'passed'})
+        self.assertIn('unittest: passed', text)
+
+    def test_an_internal_error_has_a_fixed_text(self):
+        prepared = self.prepare()
+
+        class Chosen(Exception):
+            pass
+        with mock.patch.object(executor_tests, 'run_tests', side_effect=Chosen()):
+            replies, _ = self.serve(prepared, [call(1)])
+        text = replies[-1]['result']['content'][0]['text']
+        self.assertEqual(text, 'not run: internal error')
+
+    def test_relative_path_entries_are_dropped_for_the_server(self):
+        environ = dict(PATH=os.pathsep.join(['node_modules/.bin', '', '/usr/bin', '.', '/bin']))
+        executor_tests._absolute_path_only(environ)
+        self.assertEqual(environ['PATH'], os.pathsep.join(['/usr/bin', '/bin']))
+        environ = dict(PATH='.')
+        executor_tests._absolute_path_only(environ)
+        self.assertEqual(environ['PATH'], os.defpath)
+
+    def test_a_project_root_outside_home_is_never_a_read(self):
+        # Review 4, P3-d: an editable install or binary on another volume.
+        root = self.directory / 'volume' / 'project'
+        (root / 'src').mkdir(parents=True)
+        (root / '.git').mkdir()
+        with mock.patch.object(executor_tests, '_home_of', return_value=None):
+            self.assertIn('project root with .git', executor_tests._home_entry_problem(root))
+            self.assertIsNone(executor_tests._home_entry_problem(root / 'src'))
+
     def test_real_sandbox_blocks_writes_outside_the_copy_and_network(self):
         if isolation.backend() == 'none':
             self.skipTest('no OS sandbox backend: ' + isolation.unavailable_reason())
