@@ -411,6 +411,12 @@ def _links(path, depth=40):
     return found
 
 
+def _in_copy(program):
+    """A relative path with a separator names a file inside the command's cwd (the copy)."""
+    separators = [os.sep] + ([os.altsep] if os.altsep else [])
+    return not os.path.isabs(program) and any(sep in program for sep in separators)
+
+
 def _toolchain(commands, env, interpreter, deadline, main=None):
     """(read directories, exact read files, {command id: reason it cannot run read-restricted}).
 
@@ -440,6 +446,10 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
 
     for command in commands:
         argv = gate_lite.python_argv(command['argv'], interpreter)
+        if _in_copy(argv[0]):
+            # A program inside the copy (./gradlew, node_modules/.bin/jest): the copy is
+            # already readable. Never resolved against orcexe's own cwd, never probed.
+            continue
         found = shutil.which(argv[0], path=search)
         if not found:
             continue  # reported as binary_missing, as the gate does
@@ -499,7 +509,10 @@ def _run_command(command, copy, env, interpreter, config, deadline, cancel, sand
     if unavailable:
         return 'not run (' + unavailable + ')'
     argv = gate_lite.python_argv(argv, interpreter)
-    if not shutil.which(argv[0], path=env.get('PATH', os.defpath)):
+    if _in_copy(argv[0]):
+        if not os.path.isfile(os.path.join(str(copy), argv[0])):
+            return 'not run (binary_missing)'
+    elif not shutil.which(argv[0], path=env.get('PATH', os.defpath)):
         return 'not run (binary_missing)'
     remaining = deadline - time.monotonic()
     if remaining <= 0:

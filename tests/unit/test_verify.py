@@ -178,6 +178,35 @@ class VerifySandboxTests(VerifyFixture):
         self.assertNotIn('PROBE-PRINTED', text)
 
 
+class RelativeProgramTests(VerifyFixture):
+    def test_a_relative_program_resolves_in_the_copy_never_in_orcexes_cwd(self):
+        _needs_macos_sandbox(self)
+        tool = self.main / 'bin' / 'check'
+        tool.parent.mkdir()
+        tool.write_text('#!/bin/sh\nexit 0\n')
+        tool.chmod(0o755)
+        self.git_run(self.main, 'add', '.')
+        self.git_run(self.main, 'commit', '--quiet', '-m', 'tool')
+        (self.main / '.orcexe').mkdir(exist_ok=True)
+        (self.main / '.orcexe/commands.yaml').write_text(
+            'version: 1\ncommands:\n  - id: local\n    argv: [bin/check]\n'
+            '  - id: absent\n    argv: [bin/absent]\n')
+        elsewhere = self.directory / 'elsewhere'
+        (elsewhere / 'bin').mkdir(parents=True)
+        (elsewhere / 'bin' / 'absent').write_text('#!/bin/sh\nexit 0\n')
+        (elsewhere / 'bin' / 'absent').chmod(0o755)
+        previous = os.getcwd()
+        os.chdir(str(elsewhere))   # orcexe started from another project
+        try:
+            with mock.patch.object(executor_tests, '_python_paths',
+                                   side_effect=AssertionError('probed a program outside the sandbox')):
+                main, report = verify.run(self.main)
+        finally:
+            os.chdir(previous)
+        self.assertEqual(report['checks'], [dict(id='local', status='passed'),
+                                            dict(id='absent', status='not run (binary_missing)')], report)
+
+
 class RunTestsUnchangedTests(VerifyFixture):
     def test_run_tests_text_is_built_from_check(self):
         config = executor_tests.empty_config(self.main)
