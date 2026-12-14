@@ -114,9 +114,18 @@ def _probe():
         mode, done.returncode, detail or 'no stderr')
 
 
-def _quote(path):
-    value = str(Path(path).resolve())
+def _escape(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + '"'
+
+
+def _quote(path):
+    return _escape(str(Path(path).resolve()))
+
+
+def _quote_entry(path):
+    """The entry itself, never its target: a symlink in an exec chain must be readable as a link."""
+    path = Path(os.path.abspath(path))
+    return _escape(str(path.parent.resolve() / path.name))
 
 
 def profile(checkout, temporary):
@@ -222,7 +231,7 @@ def restricted_profile(checkout, temporary, reads, read_files=()):
     files_allowed = sorted({str(Path(p)) for p in DEVICE_READS} | {os.path.abspath(p) for p in read_files})
     text += ('(deny file-read*)\n(allow file-read* (literal "/")\n'
              + ''.join(' (subpath ' + _quote(p) + ')\n' for p in allowed)
-             + ''.join(' (literal ' + _quote(p) + ')\n' for p in files_allowed) + ')\n'
+             + ''.join(' (literal ' + _quote_entry(p) + ')\n' for p in files_allowed) + ')\n'
              '(allow file-read-metadata (literal "/etc") (literal "/var") (literal "/tmp")\n'
              + ''.join(' (literal ' + _quote(p) + ')\n' for p in _ancestors(allowed + files_allowed)) + ')\n'
              '(deny file-read*\n'

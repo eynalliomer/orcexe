@@ -378,6 +378,29 @@ def _python_paths(executable, env, deadline):
     return [p for p in paths if isinstance(p, str) and os.path.isabs(p)]
 
 
+def _links(path, depth=40):
+    """Every symlink met while resolving path, in order (each component, chains included).
+
+    A venv's bin/python3 -> python3.12 -> /opt/.../python3.12, or a uv directory link,
+    needs each link readable for exec to resolve it under the read-restricted profile.
+    """
+    found, pending = [], os.path.abspath(path)
+    for _ in range(depth):
+        current, parts = '/', Path(pending).parts[1:]
+        for index, part in enumerate(parts):
+            candidate = os.path.join(current, part)
+            if os.path.islink(candidate):
+                found.append(candidate)
+                target = os.readlink(candidate)
+                base = target if os.path.isabs(target) else os.path.join(current, target)
+                pending = os.path.normpath(os.path.join(base, *parts[index + 1:]))
+                break
+            current = candidate
+        else:
+            return found
+    return found
+
+
 def _toolchain(commands, env, interpreter, deadline, main=None):
     """(read directories, exact read files, {command id: reason it cannot run read-restricted}).
 
@@ -400,8 +423,9 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
             wanted.add(prefix)
         else:
             files.add(real)
-        if _home_of(found) is not None:
-            files.add(os.path.abspath(found))
+        # The links that name the binary (a venv's chain, a uv directory link); reading a
+        # link reveals only its target, and credential paths stay denied after every allow.
+        files.update(_links(found))
         return None
 
     for command in commands:
@@ -496,7 +520,7 @@ def _remove(path):
     for argv in steps:
         try:
             subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=60, check=False)
+                           stderr=subprocess.DEVNULL, timeout=60, check=False, env=child_env()[0])
         except (OSError, subprocess.SubprocessError):
             pass
     try:

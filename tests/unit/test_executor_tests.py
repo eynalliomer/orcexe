@@ -326,6 +326,18 @@ class ResultTests(ExecutorTestsFixture):
         executor_tests._absolute_path_only(environ)
         self.assertEqual(environ['PATH'], os.defpath)
 
+    def test_every_link_in_a_binary_chain_is_found(self):
+        base = (self.directory / 'links').resolve()
+        (base / 'real' / 'bin').mkdir(parents=True)
+        (base / 'real' / 'bin' / 'tool').write_text('')
+        (base / 'alias').symlink_to(base / 'real', target_is_directory=True)
+        (base / 'venv' / 'bin').mkdir(parents=True)
+        (base / 'venv' / 'bin' / 'tool3.12').symlink_to(base / 'alias' / 'bin' / 'tool')
+        (base / 'venv' / 'bin' / 'tool3').symlink_to('tool3.12')
+        self.assertEqual(executor_tests._links(base / 'venv' / 'bin' / 'tool3'),
+                         [str(base / 'venv/bin/tool3'), str(base / 'venv/bin/tool3.12'), str(base / 'alias')])
+        self.assertEqual(executor_tests._links(base / 'real' / 'bin' / 'tool'), [])
+
     def test_a_project_root_outside_home_is_never_a_read(self):
         # Review 4, P3-d: an editable install or binary on another volume.
         root = self.directory / 'volume' / 'project'
@@ -402,10 +414,14 @@ def _needs_sandbox(case):
 
 
 def _python_reads(case):
-    """The running interpreter's own prefixes, as _toolchain derives them."""
-    paths = executor_tests._python_paths(sys.executable, isolation.child_env()[0], time.monotonic() + 30)
-    case.assertIsNotNone(paths)
-    return [str(executor_tests._prefix(sys.executable))] + [p for p in paths if executor_tests._allowed_read(p)]
+    """The running interpreter's reads exactly as _toolchain derives them (prefixes, plus the
+    binary and its link as exact files when it lives under a home, e.g. a uv python)."""
+    reads, files, refused = executor_tests._toolchain(
+        [dict(id='t', argv=[sys.executable, '-c', 'pass'], timeout_s=None)], isolation.child_env()[0], None,
+        time.monotonic() + 30)
+    case.assertEqual(refused, {})
+    case.read_files = files
+    return reads
 
 
 class RestrictedSandboxTests(ExecutorTestsFixture):
@@ -416,7 +432,8 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
         copy.mkdir(parents=True, exist_ok=True)
         lines = []
         result = isolation.run([sys.executable, '-c', script, *args], cwd=str(copy), env=isolation.child_env()[0],
-                               reads=reads, timeout_s=60, stall_s=None, on_line=lines.append,
+                               reads=reads, read_files=getattr(self, 'read_files', ()),
+                               timeout_s=60, stall_s=None, on_line=lines.append,
                                on_stderr_line=lines.append)
         self.assertEqual((result.status, result.returncode), ('exited', 0), lines)
         return '\n'.join(lines)
