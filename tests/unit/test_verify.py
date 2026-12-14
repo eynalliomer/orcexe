@@ -76,7 +76,7 @@ class VerifyRefusalTests(VerifyFixture):
         self.commands(('ok', 'ok'))
         with mock.patch.object(executor_tests, 'check', side_effect=AssertionError('ran')), \
                 mock.patch.object(isolation, 'run', side_effect=AssertionError('ran')):
-            main, report = verify.run(self.main, platform='linux')
+            main, report = verify.check_head(self.main, platform='linux')
         self.assertIsNone(main)
         self.assertEqual((report['status'], report['checks']), ('unsupported', []))
         self.assertEqual(verify.exit_code(report), exitcodes.UNSUPPORTED)
@@ -95,7 +95,7 @@ class VerifyRefusalTests(VerifyFixture):
         (self.main / '.orcexe').mkdir()
         (self.main / '.orcexe/commands.yaml').write_text('version: 1\ncommands: nope\n')
         with mock.patch.object(isolation, 'run', side_effect=AssertionError('ran')):
-            main, report = verify.run(self.main, platform='darwin')
+            main, report = verify.check_head(self.main, platform='darwin')
         self.assertEqual(report['status'], 'not_run')
         self.assertTrue(report['reason'].startswith('commands_invalid'), report)
 
@@ -103,7 +103,7 @@ class VerifyRefusalTests(VerifyFixture):
         self.commands(('ok', 'ok'))
         with mock.patch.object(isolation, 'backend', return_value='none'), \
                 mock.patch.object(isolation, 'run', side_effect=AssertionError('ran')):
-            main, report = verify.run(self.main, platform='darwin')
+            main, report = verify.check_head(self.main, platform='darwin')
         self.assertEqual(report['status'], 'not_run')
         self.assertIn('no OS sandbox backend', report['reason'])
         self.assertEqual(verify.exit_code(report), exitcodes.FAIL)
@@ -112,7 +112,7 @@ class VerifyRefusalTests(VerifyFixture):
         empty = self.directory / 'empty'
         empty.mkdir()
         self.git_run(empty, 'init', '--quiet', '--template=')
-        main, report = verify.run(empty, platform='darwin')
+        main, report = verify.check_head(empty, platform='darwin')
         self.assertEqual((report['status'], report['reason']), ('not_run', 'no_commit'))
 
 
@@ -120,7 +120,7 @@ class VerifySandboxTests(VerifyFixture):
     def test_every_gate_command_runs_and_only_its_status_returns(self):
         _needs_macos_sandbox(self)
         self.commands(('lint-ok', 'ok'), ('tests-bad', 'bad'))
-        main, report = verify.run(self.main)
+        main, report = verify.check_head(self.main)
         self.assertEqual(main, self.main.resolve())
         self.assertEqual(report['checks'], [dict(id='lint-ok', status='passed'),
                                             dict(id='tests-bad', status='failed')])
@@ -134,7 +134,7 @@ class VerifySandboxTests(VerifyFixture):
         self.commands(('head', 'ok'), ('clean', 'untracked_absent'))
         (self.main / 'probe.py').write_text('import sys\nsys.exit(1)\n')   # uncommitted break
         (self.main / 'untracked.txt').write_text('working tree only')
-        main, report = verify.run(self.main)
+        main, report = verify.check_head(self.main)
         self.assertEqual(report['status'], 'passed', report)
 
     def test_sandbox_blocks_reads_of_the_repository_writes_outside_and_network(self):
@@ -149,7 +149,7 @@ class VerifySandboxTests(VerifyFixture):
         port = str(listener.getsockname()[1])
         cases = (('read', 'read', str(secret)), ('write', 'write', str(outside)), ('connect', 'connect', port))
         self.commands(*cases)
-        main, report = verify.run(self.main)
+        main, report = verify.check_head(self.main)
         self.assertEqual(report['status'], 'passed', report)
         self.assertFalse(outside.exists())
         # Control: unsandboxed, every probe reaches its target (the checks are not vacuous).
@@ -200,7 +200,7 @@ class RelativeProgramTests(VerifyFixture):
         try:
             with mock.patch.object(executor_tests, '_python_paths',
                                    side_effect=AssertionError('probed a program outside the sandbox')):
-                main, report = verify.run(self.main)
+                main, report = verify.check_head(self.main)
         finally:
             os.chdir(previous)
         self.assertEqual(report['checks'], [dict(id='local', status='passed'),

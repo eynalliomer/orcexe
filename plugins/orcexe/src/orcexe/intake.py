@@ -808,7 +808,7 @@ def intake_command(args):
         print('Running the gate\'s checks at HEAD in the sandbox; this can take as long as the test suite.',
               flush=True)
     try:
-        main, result = verify.run(args.repo or Path.cwd())
+        main, result = verify.check_head(args.repo or Path.cwd())
         if main is not None:
             verify.write(main, result)
     except (OSError, IntakeError, gitutil.GitError):

@@ -52,7 +52,7 @@ def _status(results):
     return 'incomplete'
 
 
-def run(repo, platform=None):
+def check_head(repo, platform=None):
     """(main worktree or None, report) for repo's HEAD. Runs project code only inside the OS sandbox.
 
     On an unsupported platform nothing is inspected or run, and main is None (no record).
