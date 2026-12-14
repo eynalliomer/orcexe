@@ -19,22 +19,25 @@ commands. Instead Claude Code starts this module as a stdio MCP server
 - Each call copies the checkout's tracked and untracked, non-ignored files into a
   disposable directory and runs the commands there through ``isolation.run`` with
   ``child_env``, the gate's interpreter handling and its per-command and total
-  limits. Unlike the gate, which returns only pass/fail, this tool returns output
-  to the model, so it uses the read-restricted profile (security review P1): reads
+  limits. It runs under the read-restricted profile (security review P1): reads
   only of system and derived toolchain prefixes (narrowed to specific files and
   library directories under a home), the copy and scratch; never credential
   locations, terminals or shared memory; no other process's information, signals
   or arguments; no network; writes only inside the copy and scratch, whose roots
   cannot be removed or replaced. Without a sandbox backend nothing runs, and
   nothing ever falls back to a more open profile.
-- On macOS, sandboxed processes that escape the process group (setsid, double
-  fork) are found by their sandbox policy (``sandbox_check``: sandboxed, allowed to
-  read this call's random marker and denied its decoy), frozen and killed at the
-  end of the call. A watchdog in its own session does the same if the server dies
-  or the call's hard deadline passes. A call that cannot identify its own
-  sandboxed process first runs nothing. On Linux, bwrap's private PID namespace
-  ends with the sandbox.
-- Output is redacted, then tailed and bounded. At most MAX_CALLS calls run.
+- The tool returns no command output, only one word per command: ``passed``,
+  ``failed`` or ``not run`` with a reason orcexe chose before the command ran
+  (decision 038, final form). A command's exit code, timeout, output or a copy it
+  replaced all read as ``failed``. Code under test can therefore signal at most
+  one bit per command and call (MAX_CALLS calls) back to the model: the channel
+  a gate run's full-read tests could otherwise fill (re-review 3, P1-B).
+- Nothing kills processes outside the call. Commands that escape the process
+  group (setsid, double fork) stay in their read-restricted, network-free sandbox,
+  with no output channel; a removed scratch directory leaves them nothing to
+  write. orcexe never signals a process it did not start itself (re-review 3,
+  P1-A: an earlier reaper's identification matched foreign processes).
+- At most MAX_CALLS calls run.
 - The result is advisory. The gate's own independent run decides acceptance.
 
 If the server cannot start, Claude Code has no tool: Bash stays denied and
@@ -42,16 +45,13 @@ nothing else gains permission (measured, eval/claude_test_tool_probe.py).
 """
 
 from dataclasses import dataclass
-import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import signal
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
@@ -73,11 +73,9 @@ MAX_CALLS = 5
 COMMAND_TIMEOUT_S = 600   # the gate's default per-command limit
 TOTAL_TIMEOUT_S = 1800    # the gate's default total limit, raised by total_budget
 CAPTURE_BYTES = 1024 * 1024
-COMMAND_TAIL_CHARS = 6000
-OUTPUT_CHARS = 20000
+OUTPUT_CHARS = 4000
 COPY_BYTES = 1024 * 1024 * 1024
 STALE_S = 48 * 3600
-WATCH_MARGIN_S = 60
 _LINE_BYTES = 1024 * 1024
 _CHUNK = 1024 * 1024
 _PROTOCOLS = ('2024-11-05', '2025-03-26', '2025-06-18')
@@ -86,6 +84,7 @@ TOOL_SPEC = dict(
     description=('Run the project test commands that the orcexe gate selected from the task base '
                  'commit, on a copy of the current checkout inside orcexe\'s OS sandbox (no network; '
                  'writes only to the copy; reads only the copy and the toolchain). Takes no arguments. '
+                 'Returns only passed, failed or not run for each command, never its output. '
                  'Advisory only: the gate reruns the checks itself and decides acceptance. Limited to '
                  '{} calls per run.').format(MAX_CALLS),
     inputSchema=dict(type='object', properties={}, additionalProperties=False))
@@ -93,9 +92,6 @@ TOOL_SPEC = dict(
 python = sys.executable
 _BOOT = ('import sys; sys.path.insert(0, sys.argv[1]); from orcexe import executor_tests; '
          'sys.exit(executor_tests.serve(sys.argv[2], sys.argv[3]))')
-_WATCH = ('import sys; sys.path.insert(0, sys.argv[1]); from orcexe import executor_tests; '
-          'sys.exit(executor_tests.watch(sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5], '
-          'int(sys.argv[6])))')
 _PYTHON_PATHS = ('import json, sys\n'
                  'print(json.dumps([sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]'
                  ' + [p for p in sys.path if p]))')
@@ -443,218 +439,48 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
     return sorted(reads), sorted(files), refused
 
 
-# -- leftover sandboxed processes (macOS) -------------------------------------------------------
-
-def _libsystem():
-    if sys.platform != 'darwin':
-        return None
-    try:
-        library = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
-        library.sandbox_check.restype = ctypes.c_int
-        library.proc_listallpids.restype = ctypes.c_int
-        return library
-    except (OSError, AttributeError):
-        return None
-
-
-def _all_pids(library):
-    count = library.proc_listallpids(None, 0)
-    if count <= 0:
-        return []
-    buffer = (ctypes.c_int * (count + 256))()
-    count = library.proc_listallpids(buffer, ctypes.sizeof(buffer))
-    return list(buffer[:max(0, count)])
-
-
-def _sandbox_allows(library, pid, operation, path):
-    """sandbox_check(pid, op, SANDBOX_FILTER_PATH | NO_REPORT, path) == 0 (allowed).
-
-    sandbox_check is variadic; on Apple arm64 a variadic argument is read from the
-    stack, so five padding words fill the remaining argument registers first.
-    """
-    flags = ctypes.c_int(1 | 0x40000000)
-    arguments = [ctypes.c_int(pid), ctypes.c_char_p(operation), flags]
-    if platform.machine() == 'arm64':
-        arguments += [ctypes.c_long(0)] * 5
-    return library.sandbox_check(*arguments, ctypes.c_char_p(os.fsencode(path))) == 0
-
-
-def ours(library, pid, marker, decoy):
-    """A process in this call's sandbox.
-
-    marker and decoy are orcexe-owned paths outside the copy that sandboxed code can
-    neither write nor remove. Only this call's profile allows reading the marker and
-    denies reading the decoy: broad sandboxes allow both, other sandboxes (other orcexe
-    calls, the gate) deny the marker, and unsandboxed processes are not sandboxed.
-    """
-    return (library.sandbox_check(ctypes.c_int(pid), None, ctypes.c_int(0)) == 1
-            and _sandbox_allows(library, pid, b'file-read-data', marker)
-            and not _sandbox_allows(library, pid, b'file-read-data', decoy))
-
-
-def find(marker, decoy):
-    """Process ids in this call's sandbox (macOS; empty elsewhere). Identifies, never signals."""
-    library = _libsystem()
-    if library is None:
-        return []
-    return [pid for pid in _all_pids(library)
-            if pid not in (0, 1, os.getpid()) and ours(library, pid, marker, decoy)]
-
-
-def reap(marker, decoy, limit_s=15):
-    """Freeze, then kill, every process in this call's sandbox; return how many.
-
-    SIGSTOP first, repeated until a round finds no new process, so a fast forker
-    cannot outrun the scan; then SIGKILL. Bounded by limit_s in total.
-    """
-    end = time.monotonic() + limit_s
-    stopped, killed = set(), set()
-    while time.monotonic() < end:
-        new = set(find(marker, decoy)) - stopped
-        if not new:
-            break
-        for pid in new:
-            try:
-                os.kill(pid, signal.SIGSTOP)
-            except OSError:
-                pass
-            stopped.add(pid)
-    for pid in stopped:
-        try:
-            os.kill(pid, signal.SIGKILL)
-            killed.add(pid)
-        except OSError:
-            pass
-    while time.monotonic() < end:
-        rest = set(find(marker, decoy)) - killed
-        if not rest:
-            break
-        for pid in rest:
-            try:
-                os.kill(pid, signal.SIGSTOP)
-                os.kill(pid, signal.SIGKILL)
-                killed.add(pid)
-            except OSError:
-                killed.add(pid)
-        time.sleep(0.02)
-    return len(killed)
-
-
-def _start_watchdog(marker, decoy, deadline_epoch, done):
-    """A reaper in its own session; it outlives the server and Claude's process group."""
-    try:
-        return subprocess.Popen(
-            [python, '-I', '-c', _WATCH, str(Path(__file__).resolve().parents[1]), str(marker), str(decoy),
-             repr(deadline_epoch), str(done), str(os.getpid())],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            close_fds=True, start_new_session=True, env=child_env()[0], cwd='/')
-    except OSError:
-        return None
-
-
-def watch(marker, decoy, deadline_epoch, done, server_pid):
-    """Reap when the call is done, the server is gone, or the hard deadline passes.
-
-    Only orcexe writes `done` and the marker's directory; sandboxed code cannot end
-    this watch early.
-    """
-    scratch = Path(marker).parent
-    while True:
-        if os.path.exists(done):
-            reap(marker, decoy)
-            return 0
-        if not scratch.is_dir():
-            return 0   # orcexe removed the call's directory after its own reap
-        if os.getppid() != server_pid:
-            reap(marker, decoy)
-            shutil.rmtree(scratch, ignore_errors=True)   # nobody else will clean it up
-            return 0
-        if time.time() > deadline_epoch:
-            reap(marker, decoy)
-        time.sleep(0.5)
-
-
-def _cleanup_self_test(copy, identity, env, reads, read_files, marker, decoy):
-    """True only when this host can find a process in the call's sandbox (fail closed)."""
-    if _libsystem() is None:
-        return False
-    cancel = threading.Event()
-    sleep = '/bin/sleep' if os.path.exists('/bin/sleep') else '/usr/bin/sleep'
-    worker = threading.Thread(target=lambda: isolation.run(
-        [sleep, '20'], cwd=str(copy), env=env, reads=reads, read_files=read_files, cwd_identity=identity,
-        timeout_s=25, stall_s=None, cancel_event=cancel, kill_grace_s=0.1), daemon=True)
-    worker.start()
-    seen, end = False, time.monotonic() + 5
-    while time.monotonic() < end and not seen:
-        seen = bool(find(marker, decoy))
-        time.sleep(0.05)
-    cancel.set()   # our own child: proc.run stops it
-    worker.join(10)
-    return seen
-
-
 # -- one call -----------------------------------------------------------------------------------
 
 def _run_command(command, copy, env, interpreter, config, deadline, cancel, sandbox):
-    """(status line, redacted output) for one command, as the gate would observe it."""
+    """'passed', 'failed', or 'not run (<orcexe reason>)' for one command; never its output.
+
+    Every 'not run' reason is decided by orcexe before the command starts. Anything
+    the command itself controls (exit code, timeout, output size) reads as 'failed'.
+    """
     argv = command['argv']
     unavailable = gate_lite.python_unavailable(argv, interpreter)
     if unavailable:
-        return 'not_seen (' + unavailable + ')', ''
+        return 'not run (' + unavailable + ')'
     argv = gate_lite.python_argv(argv, interpreter)
     if not shutil.which(argv[0], path=env.get('PATH', os.defpath)):
-        return 'not_seen (binary_missing)', ''
+        return 'not run (binary_missing)'
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return 'not run (total_timeout)', ''
+        return 'not run (total_timeout)'
     if Path(argv[0]).name.startswith('python'):
         # The interpreter must start under the restricted profile; never retry it more openly.
         check = isolation.run([argv[0], '-c', 'pass'], cwd=str(copy), env=env, **sandbox,
                               timeout_s=min(30, remaining), stall_s=None, cancel_event=cancel, kill_grace_s=0.1)
         if check.status != 'exited' or check.returncode != 0:
-            return 'not run (the interpreter cannot start in the read-restricted sandbox: {})'.format(
-                'exit ' + str(check.returncode) if check.status == 'exited' else check.status), ''
-    lines, size, overflow = [], 0, False
-
-    def capture(line):
-        nonlocal size, overflow
-        if overflow:
-            return
-        size += len(line.encode('utf-8')) + 1
-        if size > CAPTURE_BYTES:
-            overflow = True
-            lines.clear()
-        else:
-            lines.append(line + '\n')
-
+            return 'not run (the interpreter cannot start in the read-restricted sandbox)'
     limit = min(gate_lite.command_limit(gate_lite.Command(command['id'], argv, None, command['timeout_s']),
                                         config['command_timeout_s']), deadline - time.monotonic())
+    # No on_line callback: the output is read and discarded, never kept or returned.
     result = isolation.run(argv, cwd=str(copy), env=env, **sandbox, timeout_s=max(.001, limit),
-                           stall_s=None, on_line=capture, on_stderr_line=capture, cancel_event=cancel,
-                           kill_grace_s=0.1, max_line_bytes=CAPTURE_BYTES)
-    if overflow or result.truncated_lines:
-        return 'not_seen (output over 1 MiB; not shown)', ''
-    if result.status == 'exited':
-        status = 'exit ' + str(result.returncode) + (' (pipes held)' if result.pipes_held else '')
-    elif result.status == 'timeout':
-        status = 'timeout ({:g}s)'.format(round(limit, 3))
-    else:
-        status = result.status
-    return status, redact_text(''.join(lines))
+                           stall_s=None, cancel_event=cancel, kill_grace_s=0.1, max_line_bytes=CAPTURE_BYTES)
+    return 'passed' if result.status == 'exited' and result.returncode == 0 else 'failed'
 
 
 def run_tests(config, directory, call, cancel=None):
-    """(text, is_error, {command id: status}). Never runs anything without an OS sandbox backend."""
-    head = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance)']
+    """(text, is_error, {command id: result}). Never runs anything without an OS sandbox backend."""
+    head = ['orcexe run_tests (advisory: the orcexe gate reruns these checks itself and decides acceptance;',
+            'only passed/failed is shown, never command output)']
     if config.get('error'):
         return '\n'.join(head + ['not run: ' + config['error']]), True, {}
     backend = isolation.backend()
     if backend == 'none':
         return '\n'.join(head + ['not run: no OS sandbox backend (' + isolation.unavailable_reason()
                                  + '); orcexe never runs project code outside its sandbox']), True, {}
-    if backend == 'seatbelt' and _libsystem() is None:
-        return '\n'.join(head + ['not run: leftover sandboxed processes could not be found and stopped '
-                                 'on this host (sandbox_check unavailable)']), True, {}
     commands = config['commands']
     if not commands:
         return '\n'.join(head + ['not run: the base commit defines no test command the gate would run']), True, {}
@@ -662,18 +488,9 @@ def run_tests(config, directory, call, cancel=None):
     deadline = time.monotonic() + config['total_timeout_s']
     head.append('sandbox: {} (read-restricted); base: {}; call {} of {}'.format(
         backend, config['base_commit'][:12], call, config['max_calls']))
-    blocks, failed, results = [], False, {}
+    lines, failed, results = [], False, {}
     with tempfile.TemporaryDirectory(prefix='copy-', dir=str(directory)) as raw:
         scratch = Path(raw).resolve()
-        # Orcexe-owned identification files outside the copy: sandboxed code may read the
-        # marker but not the decoy, and can remove neither. Same type, random names, so
-        # no other sandbox tells them apart (a dry run caught a system daemon that read
-        # a directory marker but not a file decoy).
-        marker = scratch / ('m-' + os.urandom(8).hex())
-        decoy = scratch / ('d-' + os.urandom(8).hex())
-        done = scratch / 'done'
-        for path in (marker, decoy):
-            path.write_text('orcexe')
         try:
             copy, notes = _copy(checkout, main, scratch / 'checkout', deadline)
         except Exception as error:
@@ -691,58 +508,27 @@ def run_tests(config, directory, call, cancel=None):
                                                        Path(empty).resolve(), env, config['command_timeout_s'],
                                                        deadline, probe_path=False)
         reads, files, refused = _toolchain(commands, env, interpreter, deadline, main)
-        sandbox = dict(reads=reads, read_files=files + [str(marker)], cwd_identity=identity)
+        sandbox = dict(reads=reads, read_files=files, cwd_identity=identity)
         true = '/usr/bin/true' if os.path.exists('/usr/bin/true') else '/bin/true'
         check = isolation.run([true], cwd=str(copy), env=env, **sandbox, timeout_s=30, stall_s=None)
         if check.status != 'exited' or check.returncode != 0:
-            return '\n'.join(head + ['not run: the read-restricted sandbox cannot start here ({})'.format(
-                'exit ' + str(check.returncode) if check.status == 'exited' else check.status)]), True, {}
-        watchdog = None
-        if backend == 'seatbelt':
-            if not _cleanup_self_test(copy, identity, env, reads, sandbox['read_files'], marker, decoy):
-                return '\n'.join(head + ['not run: this host could not identify the call\'s sandboxed '
-                                         'processes, so leftovers could not be stopped']), True, {}
-            watchdog = _start_watchdog(marker, decoy, time.time() + config['total_timeout_s'] + WATCH_MARGIN_S,
-                                       done)
-            if watchdog is None:
-                return '\n'.join(head + ['not run: the process watchdog could not start']), True, {}
-        killed = 0
-        try:
-            tail = max(500, min(COMMAND_TAIL_CHARS, (OUTPUT_CHARS - 1000) // len(commands)))
-            for command in commands:
-                if cancel is not None and cancel.is_set():
-                    status, output = 'not run (cancelled)', ''
-                elif command['id'] in refused:
-                    status, output = 'not run (' + refused[command['id']] + ')', ''
-                else:
-                    try:
-                        status, output = _run_command(command, copy, env, interpreter, config, deadline,
-                                                      cancel, sandbox)
-                    except isolation.CwdChanged:
-                        status, output = 'not run (the copy was replaced by an earlier command)', ''
-                results[command['id']] = status
-                failed = failed or status != 'exit 0'
-                shown = output[-tail:]
-                note = '' if len(shown) == len(output) else ' (last {} of {} characters)'.format(
-                    len(shown), len(output))
-                blocks.append('== {}: {} ==\nresult: {}\n--- output, redacted{} ---\n{}'.format(
-                    command['id'], ' '.join(command['argv']), status, note, shown))
-        finally:
-            if backend == 'seatbelt':
-                killed = reap(marker, decoy)
-            try:
-                done.write_text('done')
-            except OSError:
-                pass
-            if watchdog is not None:
+            return '\n'.join(head + ['not run: the read-restricted sandbox cannot start here']), True, {}
+        for command in commands:
+            if cancel is not None and cancel.is_set():
+                status = 'not run (cancelled)'
+            elif command['id'] in refused:
+                # The category only: a path in the reason comes from the interpreter's
+                # own report (sys.path), which code it loads at startup could choose.
+                status = 'not run (' + refused[command['id']].split(':')[0] + ')'
+            else:
                 try:
-                    watchdog.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    watchdog.kill()
-                    watchdog.wait()
-        if killed:
-            head.append('stopped {} sandboxed process(es) left running after the commands'.format(killed))
-    text = '\n'.join(head) + '\n' + '\n'.join(blocks)
+                    status = _run_command(command, copy, env, interpreter, config, deadline, cancel, sandbox)
+                except isolation.CwdChanged:
+                    status = 'failed'   # an earlier command replaced the copy
+            results[command['id']] = status
+            failed = failed or status != 'passed'
+            lines.append('{}: {}'.format(command['id'], status))
+    text = '\n'.join(head + lines)
     if len(text) > OUTPUT_CHARS:
         text = text[:OUTPUT_CHARS - 40] + '\n[orcexe: output cut at the limit]'
     return text, failed, results

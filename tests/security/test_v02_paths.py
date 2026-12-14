@@ -31,7 +31,7 @@ SPAWN_SITES = {
     'intake': {'_git'}, 'isolation': {'_probe', 'run'}, 'ledger': {'_git'},
     'task': {'_execute_attempt', '_judge_attempt'}, 'run': {'run_command'}, 'planning': {'_plan_command'}, 'planrun': {'run_plan', '_run_pair'}, 'task_l1': {'evaluate'},
     'risky': {'audit'},
-    'task_l0': {'_tests'}, 'executor_tests': {'_cleanup_self_test', '_python_paths', '_run_command', '_start_watchdog', 'run_tests'}, 'gitutil': {'_git'}, 'proc': {'_WindowsJob.stop', 'run'},
+    'task_l0': {'_tests'}, 'executor_tests': {'_python_paths', '_run_command', 'run_tests'}, 'gitutil': {'_git'}, 'proc': {'_WindowsJob.stop', 'run'},
     'gate_lite': {'_git_bytes', '_project', '_probe_python', 'sandbox_probe'}, 'do': {'_git', '_resolve_identity.config', 'run_do.execute'},
     'worktree': {'_git'}, 'mapping': {'manager_run'},
     'doctor': {'_prerequisites', '_main_worktree'}, 'history': {'_issues'},

@@ -1063,10 +1063,10 @@ def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_pa
     the identity probe of an undeclared PATH python3 (nothing is rewritten).
     """
     declared, source = declared_python(repo_path, base_commit, deadline, checkout)
-    return resolve_python(declared, source, cwd, env, timeout, deadline, probe_path)
+    return resolve_python(declared, source, cwd, env, timeout, deadline, probe_path, cwd_identity)
 
 
-def resolve_python(declared, source, cwd, env, timeout, deadline, probe_path=True):
+def resolve_python(declared, source, cwd, env, timeout, deadline, probe_path=True, cwd_identity=None):
     """project_python's resolution step for a declaration read earlier from the base."""
     search = env.get("PATH", os.defpath)
     if declared is None:

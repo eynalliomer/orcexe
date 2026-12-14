@@ -78,8 +78,9 @@ def _anthropic_finish(check):
     # tests is orcexe's zero-argument run_tests tool, which runs this command in
     # orcexe's OS sandbox; the gate still reruns the checks itself.
     return ("\n# Before you finish\nRun the project's tests with the `run_tests` tool (no arguments; "
-            "orcexe runs " + _run(check) + " in its sandbox) and keep going until it passes. "
-            "Bash is not available. Quote the tool's result in your final message, then end with the "
+            "orcexe runs " + _run(check) + " in its sandbox and shows only passed or failed, never the "
+            "output) and keep going until it passes. Bash is not available. Quote the tool's result in "
+            "your final message, then end with the "
             "ORCEXE_EXIT line.\n")
 
 

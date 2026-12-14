@@ -63,20 +63,16 @@ orcexe passes with `--mcp-config`; the tool takes no arguments. It runs the test
 commands the gate would select on a disposable copy of the checkout. Their argv is
 fixed from the base commit. As in the gate, the scripts and configuration those
 commands load come from the executor's checkout. The run uses the gate's
-environment filter, interpreter handling and limits. Because this tool, unlike the
-gate, returns output, it runs under a stricter read-restricted OS sandbox. Reads
-are limited to system and derived toolchain prefixes, the copy and scratch. Home
-directories and credential locations are never read. Under a home directory, only
-the toolchain's own files and library directories are read. No terminal device or
-shared memory is reachable. A denied path still reveals whether it exists (EPERM
-rather than ENOENT), never its content. Other processes' information, arguments and
-signals are out of reach. Processes left behind, including ones that escaped the
-process group, are frozen and killed when the call ends. On macOS, if orcexe cannot
-identify them, the tool runs nothing. The
-tool returns redacted, bounded output and allows at most 5 calls per run. Without
-a sandbox backend it runs nothing, and it never falls back to a more open profile. Its configuration is fixed before the executor starts and is kept
-outside the checkout and the brief directory. If the server cannot start, the tool
-is simply absent. The result is advisory: the gate's own run decides acceptance.
+environment filter, interpreter handling and limits, under a stricter
+read-restricted OS sandbox: reads are limited to system and derived toolchain
+prefixes, the copy and scratch; home directories and credential locations are never
+read, and no terminal device, shared memory or other process is reachable. The tool
+returns only `passed`, `failed` or `not run (<reason>)` for each command, never
+their output, and allows at most 5 calls per run. Without a sandbox backend it runs
+nothing, and it never falls back to a more open profile. orcexe never signals a
+process it did not start. Its configuration is fixed before the executor starts and
+is kept outside the checkout and the brief directory. If the server cannot start,
+the tool is simply absent. The result is advisory: the gate's own run decides acceptance.
 
 ## Write locations and manual cleanup
 

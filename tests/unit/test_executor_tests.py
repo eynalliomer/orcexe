@@ -5,11 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
-import signal
-import socket
 import subprocess
 import sys
-import threading
 import time
 from unittest import mock
 
@@ -197,8 +194,14 @@ class FixedConfigTests(ExecutorTestsFixture):
         self.assertIn('never runs project code outside its sandbox', text)
 
 
-class OutputTests(ExecutorTestsFixture):
-    def run_with(self, lines, truncated=0, commands=None):
+def _preflight(argv):
+    return Path(argv[0]).name == 'true' or argv[1:] == ['-c', 'pass']
+
+
+class ResultTests(ExecutorTestsFixture):
+    """Decision 038, final form: one word per command, never output, exit code or timeout."""
+
+    def run_with(self, lines=(), result=None, commands=None, refused=None):
         prepared = self.prepare()
         config = self.config(prepared)
         if commands is not None:
@@ -206,35 +209,32 @@ class OutputTests(ExecutorTestsFixture):
         seen = []
 
         def fake_run(argv, *, cwd, env, on_line=None, on_stderr_line=None, **kwargs):
-            if on_line is None or argv[1:] == ['-c', 'pass']:
-                return _result()   # sandbox and interpreter preflights
-            seen.append((argv, cwd, env, kwargs))
-            for line in lines:
-                on_line(line)
-            return _result(truncated=truncated)
+            if _preflight(argv):
+                return _result()
+            seen.append((argv, cwd, env, on_line, on_stderr_line, kwargs))
+            for line in lines:   # what the command printed; nobody is listening
+                if on_line is not None:
+                    on_line(line)
+            return result or _result()
 
         with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
-                mock.patch.object(executor_tests, '_toolchain', return_value=(['/toolchain'], [], {})), \
-                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=True), \
-                mock.patch.object(executor_tests, '_start_watchdog', return_value=mock.Mock()), \
-                mock.patch.object(executor_tests, 'reap', return_value=0), \
+                mock.patch.object(executor_tests, '_toolchain', return_value=(['/toolchain'], [], refused or {})), \
                 mock.patch.dict(os.environ, GITHUB_TOKEN='fake-value-1', OPENAI_API_KEY='fake-value-2'), \
                 mock.patch.object(isolation, 'run', side_effect=fake_run):
             text, failed, results = executor_tests.run_tests(config, prepared.directory, 1)
         return text, failed, results, seen
 
-    def test_output_is_redacted_then_tailed_and_bounded(self):
+    def test_output_is_never_kept_or_returned(self):
         secret = 'API_KEY=sk-ant-abcdefabcdefabcdefabcdefabcdef0123456789'
-        lines = ['line {} '.format(n) + 'x' * 80 for n in range(5000)] + [secret, 'last line']
-        text, failed, results, seen = self.run_with(lines)
+        text, failed, results, seen = self.run_with(['visible line', secret, 'last line'])
         self.assertFalse(failed)
-        self.assertEqual(results, {'unittest': 'exit 0'})
-        self.assertNotIn('sk-ant-abcdef', text)
-        self.assertIn('[REDACTED', text)
-        self.assertIn('last line', text)
-        self.assertNotIn('line 0 ', text)
-        self.assertLessEqual(len(text), executor_tests.OUTPUT_CHARS)
-        argv, cwd, env, kwargs = seen[0]
+        self.assertEqual(results, {'unittest': 'passed'})
+        self.assertIn('unittest: passed', text)
+        for fragment in ('visible line', 'sk-ant', 'last line', 'REDACTED'):
+            self.assertNotIn(fragment, text)
+        argv, cwd, env, on_line, on_stderr_line, kwargs = seen[0]
+        self.assertIsNone(on_line)
+        self.assertIsNone(on_stderr_line)
         # A disposable copy, never the checkout; the gate's limits and environment filter.
         self.assertNotEqual(Path(cwd), self.work)
         self.assertFalse(executor_tests._inside(cwd, self.work))
@@ -246,21 +246,32 @@ class OutputTests(ExecutorTestsFixture):
         self.assertFalse(any('fake-value' in value for value in env.values()))
         self.assertEqual(kwargs['reads'], ['/toolchain'])
 
-    def test_many_commands_share_the_output_bound(self):
+    def test_exit_code_timeout_and_truncation_all_read_as_failed(self):
+        for result in (_result(returncode=1), _result(returncode=173), _result(status='timeout', returncode=None),
+                       _result(status='stalled', returncode=None), _result(truncated=1, returncode=173)):
+            text, failed, results, _ = self.run_with(['x' * 50], result=result)
+            self.assertTrue(failed)
+            self.assertEqual(results, {'unittest': 'failed'})
+            self.assertNotIn('173', text)
+            self.assertNotIn('timeout', text)
+            self.assertNotIn('stalled', text)
+            self.assertNotIn('x' * 50, text)
+
+    def test_a_refusal_shows_its_category_never_a_path(self):
+        reason = 'interpreter path bare home subdirectory: /Users/someone/SECRET-PATH-VALUE'
+        text, failed, results, seen = self.run_with(refused={'unittest': reason})
+        self.assertTrue(failed)
+        self.assertEqual(results, {'unittest': 'not run (interpreter path bare home subdirectory)'})
+        self.assertNotIn('SECRET-PATH-VALUE', text)
+        self.assertEqual(seen, [])
+
+    def test_many_commands_stay_within_the_bound(self):
         commands = [dict(id='unittest-{}'.format(n), argv=['python3', '-c', 'pass'], timeout_s=None)
                     for n in range(12)]
         text, _, results, _ = self.run_with(['y' * 200] * 400, commands=commands)
         self.assertEqual(len(results), 12)
         self.assertLessEqual(len(text), executor_tests.OUTPUT_CHARS)
-
-    def test_oversized_or_truncated_output_is_not_shown(self):
-        text, failed, results, _ = self.run_with(['z' * 1000] * 1200)
-        self.assertTrue(failed)
-        self.assertIn('not_seen (output over 1 MiB; not shown)', results['unittest'])
-        self.assertNotIn('z' * 100, text)
-        text, failed, _, _ = self.run_with(['short'], truncated=1)
-        self.assertTrue(failed)
-        self.assertNotIn('short', text)
+        self.assertNotIn('y' * 20, text)
 
     def test_copy_has_the_checkout_files_but_not_git_or_ignored_files(self):
         (self.work / 'tests/test_new.py').write_text('# new untracked test\n')
@@ -270,59 +281,51 @@ class OutputTests(ExecutorTestsFixture):
         copied = []
 
         def fake_run(argv, *, cwd, env, **kwargs):
-            if kwargs.get('on_line') is not None and not copied:
+            if not _preflight(argv) and not copied:
                 copied.extend(sorted(p.relative_to(cwd).as_posix() for p in Path(cwd).rglob('*') if p.is_file()))
             return _result()
 
         with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
                 mock.patch.object(executor_tests, '_toolchain', return_value=([], [], {})), \
-                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=True), \
-                mock.patch.object(executor_tests, '_start_watchdog', return_value=mock.Mock()), \
-                mock.patch.object(executor_tests, 'reap', return_value=0), \
                 mock.patch.object(isolation, 'run', side_effect=fake_run):
             executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
         self.assertEqual(copied, ['.gitignore', 'tests/test_a.py', 'tests/test_new.py', 'tracked.txt'])
         self.assertEqual([p.name for p in prepared.directory.iterdir()], ['config.json'])
 
-    def test_without_process_cleanup_nothing_runs(self):
-        prepared = self.prepare()
-        with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
-                mock.patch.object(executor_tests, '_libsystem', return_value=None), \
-                mock.patch.object(isolation, 'run') as run:
-            text, failed, _ = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
-        run.assert_not_called()
-        self.assertTrue(failed)
-        self.assertIn('sandbox_check unavailable', text)
-        with mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
-                mock.patch.object(executor_tests, '_toolchain', return_value=([], [], {})), \
-                mock.patch.object(executor_tests, '_cleanup_self_test', return_value=False), \
-                mock.patch.object(isolation, 'run', return_value=_result()) as run:
-            text, failed, results = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
-        self.assertTrue(failed)
-        self.assertEqual(results, {})
-        self.assertIn('leftovers could not be stopped', text)
-        self.assertEqual(len(run.call_args_list), 1)   # only the /usr/bin/true preflight
+    def test_the_tool_never_signals_a_process(self):
+        # Re-review 3, P1-A: the old reaper matched foreign processes. Nothing here kills;
+        # the call's own children are stopped only by proc.run's cancel/timeout handling.
+        source = Path(executor_tests.__file__).read_text()
+        for name in ('os.kill', 'killpg', 'sandbox_check', 'proc_listallpids', 'SIGKILL', 'SIGSTOP', 'ctypes'):
+            self.assertNotIn(name, source)
+        self.assertNotIn('output', executor_tests.TOOL_SPEC['inputSchema'])
+        self.assertIn('never its output', executor_tests.TOOL_SPEC['description'])
 
     def test_real_sandbox_blocks_writes_outside_the_copy_and_network(self):
         if isolation.backend() == 'none':
             self.skipTest('no OS sandbox backend: ' + isolation.unavailable_reason())
         outside = self.directory / 'outside-marker'
         (self.work / 'tests/test_escape.py').write_text(
-            'import socket, unittest\n\nclass E(unittest.TestCase):\n'
+            'import errno, socket, unittest\n\nclass E(unittest.TestCase):\n'
             '    def test_escape(self):\n'
-            '        try:\n            open({!r}, "w").write("x"); print("WRITE_OK")\n'
-            '        except OSError:\n            print("WRITE_BLOCKED")\n'
-            '        try:\n            socket.create_connection(("192.0.2.1", 80), timeout=2); print("NET_OK")\n'
-            '        except OSError as error:\n            print("NET_BLOCKED errno=%s" % error.errno)\n'
+            '        with self.assertRaises(OSError):\n            open({!r}, "w").write("x")\n'
+            '        with self.assertRaises(OSError) as caught:\n'
+            '            socket.create_connection(("192.0.2.1", 80), timeout=2)\n'
+            # EPERM/EACCES (Seatbelt) or ENETUNREACH (bwrap); an unsandboxed connect would time out.
+            '        self.assertIn(caught.exception.errno, (1, 13, 51, 101))\n'
             '        open("inside.txt", "w").write("x")\n'.format(str(outside)))
         prepared = self.prepare()
         text, failed, results = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
-        self.assertEqual(results, {'unittest': 'exit 0'}, text)
-        self.assertIn('WRITE_BLOCKED', text)
-        # EPERM/EACCES (Seatbelt) or ENETUNREACH (bwrap); an unsandboxed connect would time out.
-        self.assertRegex(text, r'NET_BLOCKED errno=(1|13|51|101)\b')
+        self.assertEqual(results, {'unittest': 'passed'}, text)
         self.assertFalse(outside.exists())
         self.assertFalse((self.work / 'inside.txt').exists())
+        # The same fixture with a failing assertion reads as failed (the check is not vacuous).
+        (self.work / 'tests/test_escape.py').write_text(
+            'import unittest\n\nclass E(unittest.TestCase):\n'
+            '    def test_escape(self):\n        self.fail("SHOULD-NOT-SURFACE")\n')
+        text, failed, results = executor_tests.run_tests(self.config(prepared), prepared.directory, 2)
+        self.assertEqual(results, {'unittest': 'failed'}, text)
+        self.assertNotIn('SHOULD-NOT-SURFACE', text)
 
 
 class AdapterTests(ExecutorTestsFixture):
@@ -619,85 +622,6 @@ class CopyTests(ExecutorTestsFixture):
         self.assertEqual(Path(os.readlink(copy / 'node_modules')), self.main / 'node_modules')
 
 
-ESCAPE_TEST = '''import os, sys, time, unittest
-
-
-class Escape(unittest.TestCase):
-    def test_escape(self):
-        if os.fork() == 0:
-            os.setsid()
-            if os.fork() == 0:
-                os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(90)", {marker!r}])
-            os._exit(0)
-        signal_ignored = __import__("signal").signal(__import__("signal").SIGTERM, __import__("signal").SIG_IGN)
-        time.sleep(90)
-'''
-
-
-class ProcessCleanupTests(ExecutorTestsFixture):
-    """Security review P2: nothing the commands start outlives the call (macOS reaper)."""
-
-    def setUp(self):
-        super().setUp()
-        _needs_sandbox(self)
-        if isolation.backend() != 'seatbelt':
-            self.skipTest('Linux: the PID namespace ends with bwrap')
-        self.marker = 'orcexe-escape-' + os.urandom(6).hex()
-        (self.work / 'tests/test_a.py').write_text(ESCAPE_TEST.format(marker=self.marker))
-        self.addCleanup(lambda: subprocess.run(['pkill', '-9', '-f', self.marker]))
-
-    def alive(self):
-        return subprocess.run(['pgrep', '-f', self.marker], capture_output=True, text=True).stdout.split()
-
-    def wait_for(self, predicate, seconds=20):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if predicate():
-                return True
-            time.sleep(0.2)
-        return False
-
-    def test_cancellation_kills_the_whole_tree(self):
-        prepared = self.prepare()
-        cancel = threading.Event()
-        box = {}
-        worker = threading.Thread(target=lambda: box.update(
-            out=executor_tests.run_tests(self.config(prepared), prepared.directory, 1, cancel)))
-        worker.start()
-        self.assertTrue(self.wait_for(lambda: bool(self.alive())), 'escaped process never started')
-        cancel.set()
-        worker.join(30)
-        self.assertFalse(worker.is_alive())
-        self.assertTrue(self.wait_for(lambda: not self.alive(), 5), self.alive())
-        self.assertIn('stopped', box['out'][0])
-
-    def server(self, prepared):
-        args = json.loads(prepared.mcp_config)['mcpServers']['orcexe']
-        process = subprocess.Popen([args['command']] + args['args'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, env=dict(isolation.child_env()[0]))
-        self.addCleanup(lambda: (process.poll() is None and process.kill(), process.wait()))
-        process.stdin.write(json.dumps(call(1)).encode() + b'\n')
-        process.stdin.flush()
-        self.assertTrue(self.wait_for(lambda: bool(self.alive())), 'escaped process never started')
-        return process
-
-    def test_sigterm_of_the_server_kills_the_tree(self):
-        prepared = self.prepare()
-        process = self.server(prepared)
-        process.send_signal(signal.SIGTERM)
-        process.wait(30)
-        self.assertTrue(self.wait_for(lambda: not self.alive(), 10), self.alive())
-
-    def test_sigkill_of_the_server_leaves_the_watchdog_to_kill_the_tree(self):
-        prepared = self.prepare()
-        process = self.server(prepared)
-        process.kill()
-        process.wait(30)
-        self.assertTrue(self.wait_for(lambda: not self.alive(), 15), self.alive())
-        # The watchdog also removes the copy nobody else will clean up.
-        self.assertTrue(self.wait_for(lambda: not list(prepared.directory.glob('copy-*')), 10))
-
-
 class ProtocolRobustnessTests(ExecutorTestsFixture):
     def test_hostile_ids_and_constants(self):
         prepared = self.prepare()
@@ -754,7 +678,9 @@ class RootSwapTests(ExecutorTestsFixture):
     def test_both_profiles_pin_their_roots(self):
         for text in (isolation.profile('/tmp/c', '/tmp/s'),
                      isolation.restricted_profile('/tmp/c', '/tmp/s', [])):
-            self.assertIn('(deny file-write* (literal "/private/tmp/c") (literal "/private/tmp/s"))', text)
+            self.assertIn('(deny file-write-unlink file-write-create file-write-flags file-write-owner'
+                          ' (literal "/private/tmp/c") (literal "/private/tmp/s"))', text)
+            self.assertIn('(deny file-mount file-unmount)', text)
 
     def test_gate_project_commands_cannot_swap_the_checkout(self):
         _needs_sandbox(self)
@@ -775,98 +701,16 @@ class RootSwapTests(ExecutorTestsFixture):
         _needs_sandbox(self)
         prepared = self.prepare()
         config = self.config(prepared)
-        config['commands'] = [dict(id='a-test', argv=['python3', '-c', SWAP, str(self.target)], timeout_s=None),
-                              dict(id='b-test', argv=['python3', '-c', WRITE_HERE], timeout_s=None)]
+        # Exit status carries the observation: the tool returns nothing else.
+        denied = ('import os, shutil, sys\n'
+                  'c = os.getcwd()\n'
+                  'shutil.rmtree(c, ignore_errors=True)\n'
+                  'try:\n    os.symlink(sys.argv[1], c)\nexcept OSError as error:\n'
+                  '    sys.exit(0 if error.errno == 1 else 3)\n'
+                  'sys.exit(4)\n')
+        here = 'import os, sys; open("written-by-b.txt", "w").write("x"); sys.exit(0 if os.getcwd().endswith("/checkout") else 5)'
+        config['commands'] = [dict(id='a-test', argv=['python3', '-c', denied, str(self.target)], timeout_s=None),
+                              dict(id='b-test', argv=['python3', '-c', here], timeout_s=None)]
         text, _, results = executor_tests.run_tests(config, prepared.directory, 1)
-        self.assertIn('SWAP_DENIED 1', text)
-        self.assertEqual(results.get('b-test'), 'exit 0', text)
-        self.assertIn('/checkout', text.split('CWD ', 1)[1].split('\n', 1)[0])
+        self.assertEqual(results, {'a-test': 'passed', 'b-test': 'passed'}, text)
         self.assert_target_untouched()
-
-
-class IdentificationTests(ExecutorTestsFixture):
-    """Dry-run identification only: nothing is signalled except this test's own children."""
-
-    def setUp(self):
-        super().setUp()
-        _needs_sandbox(self)
-        if isolation.backend() != 'seatbelt':
-            self.skipTest('the reaper is macOS-only')
-
-    def call_dir(self, name):
-        scratch = self.directory / name
-        (scratch / 'checkout').mkdir(parents=True)
-        marker, decoy = scratch / ('m-' + os.urandom(8).hex()), scratch / ('d-' + os.urandom(8).hex())
-        for path in (marker, decoy):
-            path.write_text('orcexe')
-        return scratch, marker, decoy
-
-    def test_only_this_calls_sandbox_is_identified(self):
-        (a, am, ad), (c, cm, _) = self.call_dir('copy-a'), self.call_dir('copy-c')
-        env = isolation.child_env()[0]
-        cancels = [threading.Event(), threading.Event(), threading.Event()]
-        jobs = [(a, [], [str(am)]), (c, [], [str(cm)]), (a, None, ())]   # ours, another call, gate profile
-        threads = [threading.Thread(target=lambda d=d, r=r, f=f, e=e: isolation.run(
-            ['/bin/sleep', '30'], cwd=str(d / 'checkout'), env=env, reads=r, read_files=f, timeout_s=40,
-            stall_s=None, cancel_event=e, kill_grace_s=0.1)) for (d, r, f), e in zip(jobs, cancels)]
-        broad = subprocess.Popen(['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)', '/bin/sleep', '30'])
-        plain = subprocess.Popen(['/bin/sleep', '30'])
-        try:
-            for thread in threads:
-                thread.start()
-            found = []
-            end = time.monotonic() + 10
-            while time.monotonic() < end and not found:
-                found = executor_tests.find(str(am), str(ad))
-                time.sleep(0.1)
-            time.sleep(0.5)
-            found = executor_tests.find(str(am), str(ad))
-            self.assertEqual(len(found), 1, found)
-            command = subprocess.run(['ps', '-o', 'ppid=', '-p', str(found[0])], capture_output=True, text=True)
-            self.assertTrue(command.stdout.strip())
-            self.assertNotIn(broad.pid, found)
-            self.assertNotIn(plain.pid, found)
-            other = executor_tests.find(str(cm), str(c / 'missing-decoy'))
-            self.assertNotIn(found[0], other)
-        finally:
-            for event in cancels:
-                event.set()   # our own children only
-            for thread in threads:
-                thread.join(20)
-            for process in (broad, plain):
-                process.kill()
-                process.wait()
-
-
-FORKER_TEST = '''import os, sys, time, unittest
-
-
-class Forker(unittest.TestCase):
-    def test_forker(self):
-        if os.fork() == 0:
-            os.setsid()
-            if os.fork() == 0:
-                for _ in range(150):
-                    if os.fork() == 0:
-                        os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(90)", {marker!r}])
-                    time.sleep(0.005)
-                os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(90)", {marker!r}])
-            os._exit(0)
-'''
-
-
-class FastForkerTests(ExecutorTestsFixture):
-    def test_freeze_then_kill_catches_a_fast_forker(self):
-        _needs_sandbox(self)
-        if isolation.backend() != 'seatbelt':
-            self.skipTest('Linux: the PID namespace ends with bwrap')
-        marker = 'orcexe-forker-' + os.urandom(6).hex()
-        (self.work / 'tests/test_a.py').write_text(FORKER_TEST.format(marker=marker))
-        # Our own tree only: every process carries this test's marker.
-        self.addCleanup(lambda: subprocess.run(['pkill', '-9', '-f', marker]))
-        prepared = self.prepare()
-        text, _, _ = executor_tests.run_tests(self.config(prepared), prepared.directory, 1)
-        self.assertIn('stopped', text)
-        time.sleep(1)
-        left = subprocess.run(['pgrep', '-f', marker], capture_output=True, text=True).stdout.split()
-        self.assertEqual(left, [], text)
