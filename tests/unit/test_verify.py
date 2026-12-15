@@ -207,6 +207,92 @@ class RelativeProgramTests(VerifyFixture):
                                             dict(id='absent', status='not run (binary_missing)')], report)
 
 
+class ReviewFiveTests(VerifyFixture):
+    """Independent review 5: repository files never reach a more open profile."""
+
+    def plant_python(self):
+        fake = self.main / 'python9.99'
+        fake.write_text('#!/bin/sh\necho 9.99; echo /fake\n')
+        fake.chmod(0o755)
+        (self.main / '.python-version').write_text('9.99\n')
+        (self.main / 'tests').mkdir()
+        (self.main / 'tests' / 'test_x.py').write_text(
+            'import unittest\n\nclass X(unittest.TestCase):\n    def test_x(self):\n        pass\n')
+        self.git_run(self.main, 'add', '.')
+        self.git_run(self.main, 'commit', '--quiet', '-m', 'planted interpreter')
+
+    def started(self, path_value):
+        seen = []
+        original = isolation.run
+
+        def run(argv, **kwargs):
+            seen.append(argv[0])
+            return original(argv, **kwargs)
+        previous = os.getcwd()
+        os.chdir(str(self.main))
+        try:
+            with mock.patch.dict(os.environ, PATH=path_value), mock.patch.object(isolation, 'run', run):
+                main, report = verify.check_head(self.main, platform='darwin')
+        finally:
+            os.chdir(previous)
+        return seen, report
+
+    def test_relative_empty_or_repository_path_entries_never_find_a_repository_interpreter(self):
+        _needs_macos_sandbox(self)
+        self.plant_python()
+        base = os.environ.get('PATH', os.defpath)
+        for value in (base + os.pathsep, '.' + os.pathsep + base, str(self.main) + os.pathsep + base):
+            seen, report = self.started(value)
+            self.assertFalse([p for p in seen if os.path.realpath(p).startswith(str(self.main.resolve()))],
+                             (value, seen))
+            self.assertEqual(report['checks'][0]['status'],
+                             'not run (interpreter_unavailable: python 9.99)', report)
+
+    def test_search_path_keeps_absolute_entries_outside_the_repository(self):
+        value = os.pathsep.join(['', '.', 'bin', str(self.main / 'bin'), '/usr/bin'])
+        self.assertEqual(executor_tests._search_path(value, self.main), '/usr/bin')
+        self.assertEqual(executor_tests._search_path('', self.main), os.defpath)
+
+    def test_a_linked_node_modules_grants_no_read(self):
+        sibling = self.directory / 'sibling'
+        sibling.mkdir()
+        (self.main / 'node_modules').symlink_to(sibling, target_is_directory=True)
+        reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None, 0, self.main)
+        self.assertNotIn(str(sibling.resolve()), reads)
+        (self.main / 'node_modules').unlink()
+        (self.main / 'node_modules').mkdir()
+        reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None, 0, self.main)
+        self.assertIn(str((self.main / 'node_modules').resolve()), reads)
+
+    def test_a_binary_another_user_owns_is_never_probed(self):
+        with mock.patch.object(os, 'getuid', return_value=os.getuid() + 4242):
+            self.assertTrue(executor_tests._foreign(str(self.main / 'probe.py')))
+        self.assertFalse(executor_tests._foreign(str(self.main / 'probe.py')))
+        with mock.patch.object(executor_tests, '_foreign', return_value=True), \
+                mock.patch.object(executor_tests, '_python_paths', side_effect=AssertionError('probed')):
+            reads, files, refused = executor_tests._toolchain(
+                [dict(id='py', argv=[sys.executable, '-c', 'pass'], timeout_s=None)],
+                dict(PATH=os.defpath), None, 0, self.main)
+        self.assertEqual(refused, {'py': 'binary owned by another user'})
+
+    def test_a_repository_binary_is_refused(self):
+        (self.main / 'probe.py').chmod(0o755)
+        reads, files, refused = executor_tests._toolchain(
+            [dict(id='own', argv=[str(self.main / 'probe.py')], timeout_s=None)],
+            dict(PATH=os.defpath), None, 0, self.main)
+        self.assertEqual(refused, {'own': 'binary inside the repository'})
+
+    def test_a_linked_commands_yaml_is_refused_without_naming_its_target_keys(self):
+        outside = self.directory / 'outside.yaml'
+        outside.write_text('private_key_name_xyz: 1\n')
+        (self.main / '.orcexe').mkdir()
+        (self.main / '.orcexe' / 'commands.yaml').symlink_to(outside)
+        with mock.patch.object(isolation, 'run', side_effect=AssertionError('ran')):
+            main, report = verify.check_head(self.main, platform='darwin')
+        self.assertEqual(report['reason'], 'commands_invalid: commands.yaml is a link')
+        self.assertNotIn('private_key_name_xyz', json.dumps(report))
+
+
 class RunTestsUnchangedTests(VerifyFixture):
     def test_run_tests_text_is_built_from_check(self):
         config = executor_tests.empty_config(self.main)

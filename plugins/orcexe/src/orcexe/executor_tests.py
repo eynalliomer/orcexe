@@ -130,6 +130,10 @@ def empty_config(checkout=None, max_calls=MAX_CALLS):
 def gate_config(config, main, base, select):
     """Fill config with the gate's commands for base (``select`` narrows them), its limits and Python."""
     config.update(main=str(main), base_commit=base)
+    if os.path.islink(os.path.join(str(main), '.orcexe', 'commands.yaml')):
+        # Parsing would follow the link and a config error names a key of its target (P3-1).
+        config['error'] = 'commands_invalid: commands.yaml is a link'
+        return config
     try:
         selected = select(gate_lite._commands(gate_lite.detect_commands(main, base)))
     except gate_lite._ConfigError as error:
@@ -411,10 +415,48 @@ def _links(path, depth=40):
     return found
 
 
+def _search_path(value, main):
+    """PATH for lookups and commands: absolute entries outside the repository only.
+
+    An empty or relative entry resolves in orcexe's own cwd (often the repository), and
+    an entry inside the repository (direnv's PATH_add) names repository files; either
+    would let a repository file be probed as an interpreter outside the read-restricted
+    profile (review 5, P1-1).
+    """
+    repository = os.path.realpath(str(main))
+    entries = [p for p in (value or '').split(os.pathsep)
+               if p and os.path.isabs(p) and not _inside(os.path.realpath(p), repository)]
+    return os.pathsep.join(entries) if entries else os.defpath
+
+
 def _in_copy(program):
     """A relative path with a separator names a file inside the command's cwd (the copy)."""
     separators = [os.sep] + ([os.altsep] if os.altsep else [])
     return not os.path.isabs(program) and any(sep in program for sep in separators)
+
+
+def _foreign(path):
+    """True when the program, the link naming it or its folder belongs to neither us nor root."""
+    if not hasattr(os, 'getuid'):
+        return False   # no POSIX owners (Windows): the sandbox is unavailable there anyway
+    mine = (0, os.getuid())
+    try:
+        owners = [os.lstat(path).st_uid, os.stat(path).st_uid,
+                  os.stat(os.path.dirname(os.path.abspath(path))).st_uid]
+    except OSError:
+        return True
+    return any(owner not in mine for owner in owners)
+
+
+def _real_directory(path):
+    """A directory that is not a link and whose parent chain does not move it."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode)
+            and os.path.realpath(path) == os.path.join(os.path.realpath(os.path.dirname(path)),
+                                                      os.path.basename(path)))
 
 
 def _toolchain(commands, env, interpreter, deadline, main=None):
@@ -429,6 +471,12 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
 
     def binary(found, wanted):
         real = os.path.realpath(found)
+        if main is not None and _inside(real, main):
+            return 'binary inside the repository'
+        if _foreign(found):
+            # A binary (or its link or folder) another user could have planted: probing
+            # runs it under the gate profile (review 5, P2-1).
+            return 'binary owned by another user'
         if _home_of(real) is None:
             prefix = str(_prefix(found))
             if not _allowed_read(prefix):
@@ -488,11 +536,11 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
             refused[command['id']] = problem
             continue
         reads.update(wanted)
-    if main is not None and (Path(main) / 'node_modules').is_dir():
-        # Exactly the dependency tree the copy links to.
-        modules = str((Path(main) / 'node_modules').resolve())
+    modules = os.path.join(str(main), 'node_modules') if main is not None else None
+    if modules and _real_directory(modules):
+        # Exactly the dependency tree the copy links to; never a link's target (P2-3).
         if _home_entry_problem(modules) is None:
-            reads.add(modules)
+            reads.add(os.path.realpath(modules))
     return sorted(reads), sorted(files), refused
 
 
@@ -585,6 +633,7 @@ def check(config, directory, copier=None, cancel=None):
             return redact_text(reason)[:100], backend, [], {}
         identity = isolation.identity(copy)
         env = child_env()[0]
+        env['PATH'] = _search_path(env.get('PATH'), main)
         python_config = config['python']
         interpreter = None
         if python_config['declared']:

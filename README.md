@@ -324,10 +324,17 @@ so you learn before the first task whether they work on this machine. It runs
 exactly the commands the gate would run (the base commit's definitions plus the
 main worktree's `.orcexe/commands.yaml`, lint and type checks included) with the
 gate's limits and declared Python, in a fresh raw-blob checkout of HEAD (no
-filters, hooks or working-tree changes). They run under the executor test tool's
+filters, hooks or working-tree changes; from the working tree only main's
+`.orcexe/commands.yaml`, which must not be a link, and `node_modules`, only when it
+is a real directory). They run under the executor test tool's
 read-restricted Seatbelt profile: no home or credential reads, no reads of the
 repository itself outside the copy (except main's `node_modules`, linked as in the
-gate), no network, writes only inside the copy and scratch. Each command reads `passed`, `failed` or `not run (<reason>)`; command
+gate), no outbound network (a check can still listen on localhost), writes only
+inside the copy and scratch. Programs are looked up only in absolute PATH entries
+outside the repository; a binary inside the repository or owned by another user is
+`not run`. Interpreter probes (the declared Python's version and `sys.path`) run
+under the gate's own profile, as in every gate run, so only such PATH interpreters
+are probed. Each command reads `passed`, `failed` or `not run (<reason>)`; command
 output is never kept or shown (run a failing command yourself to see why). The
 record is `.orcexe/intake/verify.json` (`orcexe.verify.v1`: HEAD, sandbox, overall
 `passed`/`failed`/`incomplete`/`not_run`, per-check status). Exit 0 when every check

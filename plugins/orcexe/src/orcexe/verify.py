@@ -10,9 +10,13 @@ Decision 036 (Q3) and 043 bring it back on macOS only:
   gate's per-command and total limits and its declared Python.
 - Where: a fresh raw-blob checkout of HEAD made by the gate's own ``_checkout``
   (no filters, hooks or working-tree changes; the user's ``node_modules`` linked
-  as in the gate), under the executor test tool's read-restricted Seatbelt
-  profile: reads only of system and toolchain prefixes, the copy and scratch;
-  no home or credential reads; no network; writes only inside the copy and scratch.
+  as in the gate, read only when it is a real directory), under the executor test
+  tool's read-restricted Seatbelt profile: reads only of system and toolchain
+  prefixes, the copy and scratch; no home or credential reads; no outbound
+  network; writes only inside the copy and scratch. Programs come only from
+  absolute PATH entries outside the repository (review 5, P1-1): interpreter
+  probes run under the gate's own profile, so a repository file must never be
+  probed.
 - What comes back: one word per command (``passed``, ``failed``, ``not run`` with a
   reason orcexe chose before the command started), never its output. The record
   is ``.orcexe/intake/verify.json``.

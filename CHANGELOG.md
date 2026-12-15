@@ -4,9 +4,11 @@
 
 - macOS only (decisions 036 Q3, 043). On Linux and Windows the command says `unsupported` (exit 7); nothing is inspected or run and no record is written (decision 025: no filtering promises without OS isolation).
 - It runs exactly the commands the gate would run for a task on HEAD, lint and type checks included, with the gate's limits and declared Python. They run in a fresh raw-blob checkout of HEAD built by the gate's own `_checkout`: no filters, hooks or working-tree changes, and the user's `node_modules` linked as in the gate.
-- The commands run under the executor test tool's read-restricted Seatbelt profile (decision 038): no home or credential reads, no repository reads outside the copy except main's `node_modules`, no network, writes only inside the copy and scratch. A missing sandbox backend means `not run`; there is no fallback.
+- The commands run under the executor test tool's read-restricted Seatbelt profile (decision 038): no home or credential reads, no repository reads outside the copy except main's `node_modules`, no outbound network (listening on localhost still works), writes only inside the copy and scratch. A missing sandbox backend means `not run`; there is no fallback.
+- Independent review 5 (Claude, same family; Codex and Cursor were out of quota) found a repository file could be probed as the declared Python under the gate's full-read profile through an empty, relative or in-repository PATH entry, and then widen the restricted run's reads (P1). Lookups now use only absolute PATH entries outside the repository; a binary inside the repository or owned by another user is `not run`; a linked main `node_modules` grants no read; a linked `.orcexe/commands.yaml` is `commands_invalid: commands.yaml is a link` (its target's keys never reach the report). These apply to the executor test tool too.
 - Each command reads `passed`, `failed` or `not run (<reason>)`, never its output. The record is `.orcexe/intake/verify.json` (`orcexe.verify.v1`). Exit 0 when every check passed, otherwise 1; `--json` adds the record under `verify`.
-- `executor_tests.check` is now the shared runner; `run_tests` formats its result unchanged. `gate_config` fills a config from the gate's commands for a base.
+- `executor_tests.check` is now the shared runner; `run_tests` formats its result as before. `gate_config` fills a config from the gate's commands for a base.
+- Behaviour change in both: a relative program with a separator (`./gradlew`, `node_modules/.bin/jest`) names a file in the copy. It used to be looked up in orcexe's own cwd (`binary_missing` in the MCP server, whose cwd is `/`), and it is never probed as a toolchain.
 
 ### Gate commands can no longer move the next command's directory.
 
