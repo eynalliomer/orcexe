@@ -1,7 +1,7 @@
 """Exercise runner isolation, discovery, failures, deadlines and scheduling."""
 
 import ast
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -214,9 +214,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertFalse(Path(calls[1]).exists())
         with mock.patch.object(runner.shutil, 'rmtree', side_effect=OSError(66, 'Directory not empty')), \
-                mock.patch.object(runner.time, 'sleep'):
+                mock.patch.object(runner.time, 'sleep'), redirect_stderr(io.StringIO()) as warned:
             record = self.run_module(passing)
         self.assertTrue(record['successful'], record)
+        self.assertIn('warning: left temporary tree ', warned.getvalue())
+
+    def test_a_read_only_directory_left_by_a_test_is_still_removed(self):
+        tree = self.directory / 'tree'
+        (tree / 'locked').mkdir(parents=True)
+        (tree / 'locked' / 'file').write_text('x')
+        (tree / 'locked').chmod(0o500)
+        self.addCleanup(lambda: (tree / 'locked').exists() and (tree / 'locked').chmod(0o700))
+        with mock.patch.object(runner.time, 'sleep'):
+            self.assertTrue(runner._remove_tree(str(tree)))
+        self.assertFalse(tree.exists())
 
     def test_crash_and_timeout_fail_without_results(self):
         crash = self.module('crash', 'import os; os._exit(7)\n')

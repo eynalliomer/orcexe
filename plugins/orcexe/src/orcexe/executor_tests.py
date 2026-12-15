@@ -448,6 +448,10 @@ def _foreign(path):
     return any(owner not in mine for owner in owners)
 
 
+# confstr(_CS_DARWIN_USER_TEMP_DIR) always lies under it: /var/folders/<xx>/<hash>/T.
+_DARWIN_TEMP_ROOT = '/private/var/folders/'
+
+
 def _darwin_temp_dir():
     """The folder xcrun keeps its cache in, or ''.
 
@@ -473,14 +477,20 @@ def _xcrun_cache(folder=None):
     folder = _darwin_temp_dir() if folder is None else folder
     if not folder or not os.path.isabs(folder):
         return None
-    path = os.path.join(folder, 'xcrun_db')
+    real = os.path.realpath(folder)
+    if not real.startswith(_DARWIN_TEMP_ROOT):
+        return None   # a TMPDIR moved elsewhere (a project's .tmp) is not where xcrun looks
+    path = os.path.join(real, 'xcrun_db')
     try:
         info = os.lstat(path)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _foreign(path):
+    # The grant is by path: a hard link there would expose its other name's content
+    # (review 6, P3), so only a singly linked regular file of ours.
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or _foreign(path)):
         return None
-    return os.path.join(os.path.realpath(folder), 'xcrun_db')
+    return path
 
 
 def _real_directory(path):

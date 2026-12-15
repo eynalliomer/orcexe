@@ -287,7 +287,7 @@ class TaskTests(TaskFixture):
         self.assertTrue(self.log().verify()['ok'])
         fields = {'schema', 'task_id', 'plan_id', 'state', 'reason',
                   'attempts', 'contract_sha256', 'escalation', 'land', 'l1'}
-        if result['reason'] == 'isolation_unavailable':
+        if isolation.backend() == 'none':
             # Inside another sandbox (an orcexe gate running this suite) none can nest: the
             # report then carries its one advisory hint (decision 040).
             self.assertEqual(result.pop('hints'), ['sandbox-missing'])

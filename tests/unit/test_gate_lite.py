@@ -15,11 +15,11 @@ import time
 import unittest
 from unittest import mock
 
-from tests.unit._timing import scaled
+from tests.unit._timing import roomy, scaled
 from tests.unit._fixtures import git_environment
 from tests.unit.test_gitutil import GitFixture
 from tests.unit.test_run_result import valid_result
-from orcexe import gate_lite as gl, isolation, worktree
+from orcexe import gate_lite as gl, worktree
 from orcexe.classify import Classification
 
 
@@ -1182,12 +1182,6 @@ class GateTests(GitFixture):
 
 
 
-def _needs_sandbox(case):
-    """Interpreter probes and an accepted verdict need a sandbox; a gate's own sandbox cannot nest one."""
-    if isolation.backend() == "none":
-        case.skipTest("no OS sandbox backend: " + isolation.unavailable_reason())
-
-
 class InterpreterTests(GitFixture):
     """F5: python3/python commands run with the base commit's declared interpreter."""
 
@@ -1236,7 +1230,9 @@ class InterpreterTests(GitFixture):
 
     def resolve(self, base, path=None):
         env = dict(os.environ, PATH=str(self.bin) if path is None else path)
-        return gl.project_python(self.main, base, self.scratch, env, scaled(5), time.monotonic() + scaled(15))
+        # Probe bounds, not a test of them: inside a loaded gate sandbox (orcexe's suite in
+        # its own gate) a fake /bin/sh probe most likely passed 5 s and read as missing.
+        return gl.project_python(self.main, base, self.scratch, env, roomy(), time.monotonic() + roomy(90))
 
     def test_declaration_sources_in_order_from_main_and_base_only(self):
         base = self.define({"value.py": "VALUE = 2\n"})
@@ -1281,7 +1277,6 @@ class InterpreterTests(GitFixture):
             gl.declared_python(self.main, base)
 
     def test_resolution_by_probed_version_on_path_then_standard_locations(self):
-        _needs_sandbox(self)
         base = self.define({".python-version": "3.7\n"})
         self.fake(self.bin, "python3", "3.12")
         self.assertEqual(self.resolve(base)["path"], None)
@@ -1322,11 +1317,10 @@ class InterpreterTests(GitFixture):
                              classification=Classification("write", "fast", ("value.py",), ()),
                              controls_before=gl.snapshot_controls(self.main, wt),
                              run_result=valid_result(run_dir), run_dir=run_dir, commands=commands,
-                             command_timeout_s=scaled(5), total_timeout_s=scaled(15))
+                             command_timeout_s=roomy(), total_timeout_s=roomy(90))
         return result, run_dir
 
     def test_gate_runs_declared_interpreter_and_logs_its_source(self):
-        _needs_sandbox(self)
         fake = self.fake(self.bin, "python3.42", "3.42")
         commands = [gl.Command("probe", ["python3", "-c", "print(1)"]),
                     gl.Command("other", [sys.executable, "-c", "print(2)"])]

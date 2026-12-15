@@ -427,18 +427,29 @@ def _python_reads(case):
 class XcrunCacheTests(ExecutorTestsFixture):
     """macOS /usr/bin shims (git, clang) need their xcrun cache, or each call restarts xcodebuild."""
 
-    def test_only_our_own_regular_cache_file_is_named(self):
+    def test_only_our_own_singly_linked_regular_cache_file_is_named(self):
         folder = self.directory / 'darwin-temp'
         folder.mkdir()
+        real = os.path.realpath(folder)
+        root = mock.patch.object(executor_tests, '_DARWIN_TEMP_ROOT', os.path.realpath(self.directory) + '/')
+        root.start()
+        self.addCleanup(root.stop)
         self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
         cache = folder / 'xcrun_db'
         cache.write_bytes(b'cache')
-        self.assertEqual(executor_tests._xcrun_cache(str(folder)), os.path.join(os.path.realpath(folder), 'xcrun_db'))
+        self.assertEqual(executor_tests._xcrun_cache(str(folder)), os.path.join(real, 'xcrun_db'))
         self.assertIsNone(executor_tests._xcrun_cache('relative/folder'))
         self.assertIsNone(executor_tests._xcrun_cache(''))
+        with mock.patch.object(executor_tests, '_DARWIN_TEMP_ROOT', '/nonexistent-temp-root/'):
+            # A TMPDIR moved outside the per-user temp root (a project's .tmp) is not where xcrun looks.
+            self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
+        secret = self.home / 'secret'
+        secret.write_bytes(b'x')
         cache.unlink()
-        cache.symlink_to(self.home / 'elsewhere')
-        (self.home / 'elsewhere').write_bytes(b'x')
+        os.link(secret, cache)
+        self.assertIsNone(executor_tests._xcrun_cache(str(folder)))   # a hard link to another name
+        cache.unlink()
+        cache.symlink_to(secret)
         self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
         cache.unlink()
         cache.mkdir()
@@ -466,10 +477,16 @@ class XcrunCacheTests(ExecutorTestsFixture):
 
     def test_the_sandboxed_command_can_read_the_cache_and_nothing_beside_it(self):
         _needs_sandbox(self)
-        cache = executor_tests._xcrun_cache()
+        if sys.platform != 'darwin':
+            self.skipTest('xcrun is macOS only')
+        # The real per-user folder: the test runner gives each module its own TMPDIR.
+        folder = subprocess.run(['getconf', 'DARWIN_USER_TEMP_DIR'], capture_output=True, text=True,
+                                check=True).stdout.strip()
+        cache = executor_tests._xcrun_cache(folder)
         if cache is None:
             self.skipTest('no xcrun cache on this host')
-        reads = _python_reads(self)
+        with mock.patch.dict(os.environ, TMPDIR=folder):
+            reads = _python_reads(self)
         self.assertIn(cache, self.read_files)
         neighbour = os.path.join(os.path.dirname(cache), 'orcexe-xcrun-neighbour-' + str(os.getpid()))
         with open(neighbour, 'w') as handle:

@@ -96,7 +96,14 @@ def _remove_tree(path):
         except FileNotFoundError:
             return True
         except OSError:
-            continue
+            # As TemporaryDirectory does: a test may leave a read-only directory behind.
+            for root, folders, _ in os.walk(path):
+                for name in folders:
+                    try:
+                        os.chmod(os.path.join(root, name), 0o700)
+                    except OSError:
+                        pass
+    print('warning: left temporary tree ' + str(path), file=sys.stderr)
     return False
 
 
