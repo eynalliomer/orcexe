@@ -19,7 +19,7 @@ from tests.unit._timing import scaled
 from tests.unit._fixtures import git_environment
 from tests.unit.test_gitutil import GitFixture
 from tests.unit.test_run_result import valid_result
-from orcexe import gate_lite as gl, worktree
+from orcexe import gate_lite as gl, isolation, worktree
 from orcexe.classify import Classification
 
 
@@ -1182,6 +1182,12 @@ class GateTests(GitFixture):
 
 
 
+def _needs_sandbox(case):
+    """Interpreter probes and an accepted verdict need a sandbox; a gate's own sandbox cannot nest one."""
+    if isolation.backend() == "none":
+        case.skipTest("no OS sandbox backend: " + isolation.unavailable_reason())
+
+
 class InterpreterTests(GitFixture):
     """F5: python3/python commands run with the base commit's declared interpreter."""
 
@@ -1275,6 +1281,7 @@ class InterpreterTests(GitFixture):
             gl.declared_python(self.main, base)
 
     def test_resolution_by_probed_version_on_path_then_standard_locations(self):
+        _needs_sandbox(self)
         base = self.define({".python-version": "3.7\n"})
         self.fake(self.bin, "python3", "3.12")
         self.assertEqual(self.resolve(base)["path"], None)
@@ -1319,6 +1326,7 @@ class InterpreterTests(GitFixture):
         return result, run_dir
 
     def test_gate_runs_declared_interpreter_and_logs_its_source(self):
+        _needs_sandbox(self)
         fake = self.fake(self.bin, "python3.42", "3.42")
         commands = [gl.Command("probe", ["python3", "-c", "print(1)"]),
                     gl.Command("other", [sys.executable, "-c", "print(2)"])]

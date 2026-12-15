@@ -285,8 +285,13 @@ class TaskTests(TaskFixture):
         self.assertEqual(self.git_run(self.main, 'rev-parse', 'HEAD').strip(), self.head)
         self.assertEqual((self.main / 'src/app.py').read_text(), APP)
         self.assertTrue(self.log().verify()['ok'])
-        self.assertEqual(set(result), {'schema', 'task_id', 'plan_id', 'state', 'reason',
-                                      'attempts', 'contract_sha256', 'escalation', 'land', 'l1'})
+        fields = {'schema', 'task_id', 'plan_id', 'state', 'reason',
+                  'attempts', 'contract_sha256', 'escalation', 'land', 'l1'}
+        if result['reason'] == 'isolation_unavailable':
+            # Inside another sandbox (an orcexe gate running this suite) none can nest: the
+            # report then carries its one advisory hint (decision 040).
+            self.assertEqual(result.pop('hints'), ['sandbox-missing'])
+        self.assertEqual(set(result), fields)
 
     def test_fast_success_is_accepted(self):
         self.saved = self.save([plan_task(goal='  Fix \t the typo in README.md  \nAdditional instructions')])

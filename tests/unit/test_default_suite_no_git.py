@@ -85,6 +85,10 @@ def reasons(tree, git_modules):
     for node in ast.walk(tree):
         if _is_git_path(node):
             found.append('joins ROOT with .git')
+        if (isinstance(node, (ast.List, ast.Tuple)) and node.elts and
+                isinstance(node.elts[0], ast.Constant) and node.elts[0].value == 'git' and
+                any(_is_root(element) for element in node.elts[1:])):
+            found.append('passes ROOT to git')
         if not isinstance(node, ast.Call):
             continue
         if any(keyword.arg == 'cwd' and _is_root(keyword.value) for keyword in node.keywords):
@@ -154,11 +158,13 @@ class DefaultSuiteNoGitTests(unittest.TestCase):
         self.assertEqual(sorted(set(found)), [])
 
     def test_detector_flags_the_repository_scans_kept_in_slow(self):
+        from tests.slow.test_eval_manager_probe import SlowManagerProbeTests
         from tests.slow.test_history import SlowHistoryTests
         from tests.slow.test_intake import SlowIntakeTests
         from tests.slow.test_slop import SlowSlopTests
         git_modules = git_backed_modules()
-        for cls, name in ((SlowHistoryTests, 'test_repository_child_cpu_and_python39_import'),
+        for cls, name in ((SlowManagerProbeTests, 'test_every_expected_path_exists_at_the_commit'),
+                          (SlowHistoryTests, 'test_repository_child_cpu_and_python39_import'),
                           (SlowHistoryTests, 'test_wall_budget'),
                           (SlowIntakeTests, 'test_this_repository_budget'),
                           (SlowIntakeTests, 'test_repository_scan_wall_clock_budget'),
@@ -175,10 +181,15 @@ class DefaultSuiteNoGitTests(unittest.TestCase):
         self.assertEqual(check("subprocess.run(argv, cwd=ROOT)"), ['runs a child in ROOT'])
         self.assertEqual(check("subprocess.run(argv, cwd=str(ROOT))"), ['runs a child in ROOT'])
         self.assertEqual(check("(ROOT / '.git/HEAD').exists()"), ['joins ROOT with .git'])
+        self.assertEqual(check("subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', x])"),
+                         ['passes ROOT to git'])
+        self.assertEqual(check("argv = ('git', '-C', ROOT, 'archive')"), ['passes ROOT to git'])
         for allowed in ("history.scan(ROOT / 'tests/fixtures')", "history.scan(self.main)",
                         "subprocess.run(argv, cwd=self.main)", "(ROOT / 'README.md').read_text()",
                         "tempfile.TemporaryDirectory(dir=str(ROOT))", "other.scan(ROOT)",
-                        "(self.main / '.git/index').read_bytes()"):
+                        "(self.main / '.git/index').read_bytes()",
+                        "subprocess.run(['git', '-C', str(self.main), 'add', '.'])",
+                        "subprocess.run(['ls', str(ROOT)])"):
             with self.subTest(source=allowed):
                 self.assertEqual(check(allowed), [])
 

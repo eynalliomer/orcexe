@@ -1,5 +1,15 @@
 ## Unreleased
 
+### orcexe's own suite passes inside its own gate.
+
+- Found while preparing the pilot on orcexe's own repository: `intake --verify` reported `tests: failed` at HEAD, and the gate's full-read profile failed 17 tests in 9 modules too. The land gate never showed it because it runs the suite outside the sandbox.
+- **Test tool and `--verify`:** `/usr/bin/git` (and clang, make) are xcrun shims. In the read-restricted profile their per-user cache (`$TMPDIR/xcrun_db`, the session's `DARWIN_USER_TEMP_DIR`) was unreadable, so every git call restarted xcodebuild: about 1.6 s instead of 0.07 s, and the suite timed out. That one file is now read (only when it is our own regular file, never written). With `TMPDIR` overridden it is not found and shim calls are only slower.
+- Tests that read this repository's own git history (the manager probe's commit extraction and path check) moved to `tests/slow/test_eval_manager_probe.py`; the gate checkout has no `.git`. The no-git detector (`test_default_suite_no_git`) now also flags a `git` argv that names the root (`["git", "-C", str(ROOT), ...]`), which is how they slipped through.
+- Two interpreter tests in `test_gate_lite` need a sandbox to probe and accept; inside another sandbox none can nest, so they skip there. `test_task` expects the `sandbox-missing` hint when isolation is unavailable.
+- The test runner keeps a module's result when its temporary tree cannot be removed (a descendant that left the worker's group still writing there raised `Directory not empty` and the module was reported as one error).
+- orcexe's own gate command (main `.orcexe/commands.yaml`, not versioned) now runs `run_tests.py -j 5 --timeout 900` with `timeout_s: 3600`: with 10 workers inside the sandbox five modules passed 300 s. Measured: 2152 tests, 0 failures, 807 s in the gate profile.
+- Known, not changed here: in the read-restricted profile orcexe's own tests still fail, because the copy lives under the home (`~/.cache/orcexe/test-tool`) and orcexe's safe writes open every parent directory from `/`, which that profile denies for `/Users` and the home. So for orcexe itself the Claude test tool and `--verify` read `failed` while the gate passes.
+
 ### Onboarding can check the project's own checks in the sandbox (`orcexe intake --verify`, 0.6c).
 
 - macOS only (decisions 036 Q3, 043). On Linux and Windows the command says `unsupported` (exit 7); nothing is inspected or run and no record is written (decision 025: no filtering promises without OS isolation).

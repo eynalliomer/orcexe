@@ -424,6 +424,62 @@ def _python_reads(case):
     return reads
 
 
+class XcrunCacheTests(ExecutorTestsFixture):
+    """macOS /usr/bin shims (git, clang) need their xcrun cache, or each call restarts xcodebuild."""
+
+    def test_only_our_own_regular_cache_file_is_named(self):
+        folder = self.directory / 'darwin-temp'
+        folder.mkdir()
+        self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
+        cache = folder / 'xcrun_db'
+        cache.write_bytes(b'cache')
+        self.assertEqual(executor_tests._xcrun_cache(str(folder)), os.path.join(os.path.realpath(folder), 'xcrun_db'))
+        self.assertIsNone(executor_tests._xcrun_cache('relative/folder'))
+        self.assertIsNone(executor_tests._xcrun_cache(''))
+        cache.unlink()
+        cache.symlink_to(self.home / 'elsewhere')
+        (self.home / 'elsewhere').write_bytes(b'x')
+        self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
+        cache.unlink()
+        cache.mkdir()
+        self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
+        cache.rmdir()
+        cache.write_bytes(b'cache')
+        with mock.patch.object(executor_tests, '_foreign', return_value=True):
+            self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
+
+    def test_the_toolchain_reads_the_cache_as_one_exact_file(self):
+        with mock.patch.object(executor_tests, '_xcrun_cache', return_value='/x/T/xcrun_db'):
+            reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None, time.monotonic() + 30)
+        self.assertEqual((reads, files, refused), ([], ['/x/T/xcrun_db'], {}))
+
+    def test_the_cache_folder_is_the_session_temp_dir_on_macos_only(self):
+        with mock.patch.dict(os.environ, TMPDIR='/x/T/'):
+            with mock.patch.object(sys, 'platform', 'darwin'):
+                self.assertEqual(executor_tests._darwin_temp_dir(), '/x/T/')
+            with mock.patch.object(sys, 'platform', 'linux'):
+                self.assertEqual(executor_tests._darwin_temp_dir(), '')
+                self.assertIsNone(executor_tests._xcrun_cache())
+        with mock.patch.dict(os.environ), mock.patch.object(sys, 'platform', 'darwin'):
+            os.environ.pop('TMPDIR', None)
+            self.assertIsNone(executor_tests._xcrun_cache())
+
+    def test_the_sandboxed_command_can_read_the_cache_and_nothing_beside_it(self):
+        _needs_sandbox(self)
+        cache = executor_tests._xcrun_cache()
+        if cache is None:
+            self.skipTest('no xcrun cache on this host')
+        reads = _python_reads(self)
+        self.assertIn(cache, self.read_files)
+        neighbour = os.path.join(os.path.dirname(cache), 'orcexe-xcrun-neighbour-' + str(os.getpid()))
+        with open(neighbour, 'w') as handle:
+            handle.write('NEIGHBOUR')
+        self.addCleanup(os.unlink, neighbour)
+        text = RestrictedSandboxTests.sandboxed(self, RestrictedSandboxTests.READ, reads, cache, neighbour)
+        self.assertIn('READ_OK ' + cache, text)
+        self.assertIn('READ_BLOCKED ' + neighbour, text)
+
+
 class RestrictedSandboxTests(ExecutorTestsFixture):
     """Security review P1: the tool's commands cannot read home or credentials, or reach other processes."""
 
@@ -542,8 +598,9 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             tool.parent.mkdir(parents=True)
             tool.write_text('#!/bin/sh\n')
             tool.chmod(0o755)
-            reads, files, refused = executor_tests._toolchain(
-                [dict(id='t', argv=[str(tool)], timeout_s=None)], dict(PATH=os.defpath), None, time.monotonic() + 30)
+            with mock.patch.object(executor_tests, '_xcrun_cache', return_value=None):
+                reads, files, refused = executor_tests._toolchain(
+                    [dict(id='t', argv=[str(tool)], timeout_s=None)], dict(PATH=os.defpath), None, time.monotonic() + 30)
             self.assertEqual((reads, refused), ([], {}))
             self.assertEqual(files, [str(tool.resolve())])
             # Python under a home: pyvenv.cfg and specific library directories only.
@@ -584,7 +641,8 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
 
     def test_node_modules_target_is_the_only_extra_read(self):
         (self.main / 'node_modules' / 'pkg').mkdir(parents=True)
-        with mock.patch.object(isolation, 'homes', return_value=['/nonexistent-home']):
+        with mock.patch.object(isolation, 'homes', return_value=['/nonexistent-home']), \
+                mock.patch.object(executor_tests, '_xcrun_cache', return_value=None):
             reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None,
                                                              time.monotonic() + 30, self.main)
         self.assertEqual((reads, files, refused), ([str((self.main / 'node_modules').resolve())], [], {}))

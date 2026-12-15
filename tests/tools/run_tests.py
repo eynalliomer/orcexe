@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -79,64 +80,91 @@ def worker(module, result_path, top):
     return int(not result.wasSuccessful())
 
 
+def _remove_tree(path):
+    """Remove a worker's temporary tree; True when it is gone.
+
+    A descendant that left the worker's process group (its own session) can still be
+    writing there after the group is killed, so removal can fail with 'Directory not
+    empty'. Retry briefly, then leave the leftover (a dot-directory under tests/, ignored
+    by git) rather than lose the module's results.
+    """
+    for delay in (0, .2, 1):
+        time.sleep(delay)
+        try:
+            shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def run_module(module, top, timeout, directory):
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix='module-', dir=directory) as temporary:
-        base = Path(temporary)
-        home, tmp = base / 'home', base / 'tmp'
-        home.mkdir()
-        tmp.mkdir()
-        environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
-                           TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp),
-                           CODEX_HOME=str(home / '.codex'),
-                           CLAUDE_CONFIG_DIR=str(home / '.claude'),
-                           CURSOR_CONFIG_DIR=str(home / '.cursor'),
-                           ORCEXE_STATE_DIR=str(home / '.cache/orcexe'),
-                           XDG_CACHE_HOME=str(home / '.cache'),
-                           XDG_CONFIG_HOME=str(home / '.config'),
-                           PYTHONDONTWRITEBYTECODE='1')
-        result_path = base / 'result.json'
-        issue = None
-        with (base / 'output.txt').open('w+', encoding='utf-8') as output:
-            process = subprocess.Popen(
-                [sys.executable, '-B', str(Path(__file__).resolve()),
-                 '--worker', module, '--result', str(result_path), '-t', top],
-                cwd=top, env=environment, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=subprocess.STDOUT,
-                **({'start_new_session': True} if os.name != 'nt' else {}))
-            if os.name != 'nt':
-                with _LIVE_LOCK:
-                    _LIVE.add(process.pid)
-                if _STOPPING.is_set():
-                    _kill_group(process.pid)
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                issue = 'timed out after {:.2f}s'.format(timeout)
-            finally:
-                # Also clean up descendants left by a crashing worker.
-                if os.name != 'nt':
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                elif process.poll() is None:
-                    process.kill()
-                process.wait()
-                with _LIVE_LOCK:
-                    _LIVE.discard(process.pid)
-            output.seek(0)
-            captured = output.read()
+    temporary = tempfile.mkdtemp(prefix='module-', dir=directory)
+    try:
+        return _run_module(module, top, timeout, temporary, started)
+    finally:
+        _remove_tree(temporary)
+
+
+def _run_module(module, top, timeout, temporary, started):
+    base = Path(temporary)
+    home, tmp = base / 'home', base / 'tmp'
+    home.mkdir()
+    tmp.mkdir()
+    environment = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+                       TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp),
+                       CODEX_HOME=str(home / '.codex'),
+                       CLAUDE_CONFIG_DIR=str(home / '.claude'),
+                       CURSOR_CONFIG_DIR=str(home / '.cursor'),
+                       ORCEXE_STATE_DIR=str(home / '.cache/orcexe'),
+                       XDG_CACHE_HOME=str(home / '.cache'),
+                       XDG_CONFIG_HOME=str(home / '.config'),
+                       PYTHONDONTWRITEBYTECODE='1')
+    result_path = base / 'result.json'
+    issue = None
+    with (base / 'output.txt').open('w+', encoding='utf-8') as output:
+        process = subprocess.Popen(
+            [sys.executable, '-B', str(Path(__file__).resolve()),
+             '--worker', module, '--result', str(result_path), '-t', top],
+            cwd=top, env=environment, stdin=subprocess.DEVNULL,
+            stdout=output, stderr=subprocess.STDOUT,
+            **({'start_new_session': True} if os.name != 'nt' else {}))
+        if os.name != 'nt':
+            with _LIVE_LOCK:
+                _LIVE.add(process.pid)
+            if _STOPPING.is_set():
+                _kill_group(process.pid)
         try:
-            record = json.loads(result_path.read_text(encoding='utf-8'))
-            if process.returncode != (0 if record['successful'] else 1):
-                issue = issue or 'worker crashed (exit {})'.format(process.returncode)
-        except (OSError, ValueError, KeyError):
-            record = dict(module=module, tests=0, failures=0, errors=0, skips=0, skipped=[],
-                          successful=False, tracebacks=[])
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            issue = 'timed out after {:.2f}s'.format(timeout)
+        finally:
+            # Also clean up descendants left by a crashing worker.
+            if os.name != 'nt':
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                process.kill()
+            process.wait()
+            with _LIVE_LOCK:
+                _LIVE.discard(process.pid)
+        output.seek(0)
+        captured = output.read()
+    try:
+        record = json.loads(result_path.read_text(encoding='utf-8'))
+        if process.returncode != (0 if record['successful'] else 1):
             issue = issue or 'worker crashed (exit {})'.format(process.returncode)
-        record.update(duration=time.monotonic() - started, output=captured, issue=issue)
-        return record
+    except (OSError, ValueError, KeyError):
+        record = dict(module=module, tests=0, failures=0, errors=0, skips=0, skipped=[],
+                      successful=False, tracebacks=[])
+        issue = issue or 'worker crashed (exit {})'.format(process.returncode)
+    record.update(duration=time.monotonic() - started, output=captured, issue=issue)
+    return record
 
 
 def main(argv=None):
@@ -184,7 +212,8 @@ def main(argv=None):
     except (OSError, ValueError, AttributeError):
         previous = {}
     modules = sorted(loader.modules, key=lambda name: (-previous.get(name, 0), name))
-    with tempfile.TemporaryDirectory(prefix='.runner-', dir=str(ROOT / 'tests')) as directory:
+    directory = tempfile.mkdtemp(prefix='.runner-', dir=str(ROOT / 'tests'))
+    try:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = [pool.submit(run_module, name, top, args.timeout * scale, directory)
                        for name in modules]
@@ -196,6 +225,8 @@ def main(argv=None):
                     records.append(dict(module=name, tests=0, failures=0, errors=1,
                                         skips=0, skipped=[], duration=0, successful=False,
                                         issue=repr(error), tracebacks=[], output=''))
+    finally:
+        _remove_tree(directory)
     records.sort(key=lambda item: item['module'])
     print('Module results (name order):')
     for record in records:

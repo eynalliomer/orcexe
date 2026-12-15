@@ -65,8 +65,9 @@ fixed from the base commit. As in the gate, the scripts and configuration those
 commands load come from the executor's checkout. The run uses the gate's
 environment filter, interpreter handling and limits, under a stricter
 read-restricted OS sandbox: reads are limited to system and derived toolchain
-prefixes, the copy and scratch; home directories and credential locations are never
-read, and no terminal device, shared memory or other process is reachable. The tool
+prefixes, the copy and scratch (on macOS also the per-user xcrun cache file, so the
+`/usr/bin` git and clang shims do not restart xcodebuild on every call); home
+directories and credential locations are never read, and no terminal device, shared memory or other process is reachable. The tool
 returns only `passed`, `failed` or `not run (<reason>)` for each command, never
 their output, and allows at most 5 calls per run. Without a sandbox backend it runs
 nothing, and it never falls back to a more open profile. orcexe never signals a
@@ -327,8 +328,8 @@ gate's limits and declared Python, in a fresh raw-blob checkout of HEAD (no
 filters, hooks or working-tree changes; from the working tree only main's
 `.orcexe/commands.yaml`, which must not be a link, and `node_modules`, only when it
 is a real directory). They run under the executor test tool's
-read-restricted Seatbelt profile: no home or credential reads, no reads of the
-repository itself outside the copy (except main's `node_modules`, linked as in the
+read-restricted Seatbelt profile (including its xcrun cache read): no home or
+credential reads, no reads of the repository itself outside the copy (except main's `node_modules`, linked as in the
 gate), no outbound network (a check can still listen on localhost), writes only
 inside the copy and scratch. Programs are looked up only in absolute PATH entries
 outside the repository; a binary inside the repository or owned by another user is

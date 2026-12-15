@@ -46,14 +46,13 @@ def good_map():
 
 class CatalogTests(unittest.TestCase):
     def test_checklist_and_goals_load_and_name_one_commit(self):
+        # That every expected path exists at the commit needs this repository's history:
+        # tests.slow.test_eval_manager_probe.
         checklist, goals = PROBE.load_checklist(), PROBE.load_goals()
         self.assertEqual(len(checklist["checks"]), 20)
         self.assertEqual(checklist["commit"], goals["commit"])
         for goal in goals["goals"]:
-            for path in goal["expected_paths"]:
-                listed = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e",
-                                         goals["commit"] + ":" + path], capture_output=True)
-                self.assertEqual(listed.returncode, 0, path)
+            self.assertTrue(goal["expected_paths"], goal)
 
     def test_checklist_rejects_ambiguous_checks_and_unknown_fields(self):
         base = {"schema": "orcexe.eval.map_checklist.v1", "commit": "x",
@@ -140,23 +139,9 @@ class PlanScoreTests(unittest.TestCase):
 
 
 class FixtureTests(unittest.TestCase):
-    def test_extracted_commit_gets_the_same_head_every_time(self):
-        heads = []
-        for _ in range(2):
-            with tempfile.TemporaryDirectory() as directory:
-                repo, _, head = PROBE.prepare_repo(Path(directory), PROBE.load_checklist()["commit"])
-                self.assertTrue((repo / "plugins/orcexe/src/orcexe/slop.py").is_file())
-                heads.append(head)
-        self.assertEqual(heads[0], heads[1])
-
-
-    def test_entry_runs_only_on_a_fixture_tree(self):
+    # Extracting the probe's commit needs this repository's history: tests.slow.test_eval_manager_probe.
+    def test_entry_refuses_a_tree_that_is_not_an_evaluation_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
-            repo, _, _ = PROBE.prepare_repo(Path(directory), PROBE.load_checklist()["commit"])
-            with mock.patch.object(ENTRY.cli, "main", return_value=0) as run, \
-                    mock.patch.object(ENTRY.route, "set_evaluation_manager"):
-                self.assertEqual(ENTRY.main(["codex/gpt-6.1-sol", "map", "--repo", str(repo), "--json"]), 0)
-            run.assert_called_once_with(["map", "--repo", str(repo), "--json"])
             other = Path(directory) / "other"
             other.mkdir()
             subprocess.run(["git", "init", "-q", str(other)], check=True)

@@ -448,6 +448,41 @@ def _foreign(path):
     return any(owner not in mine for owner in owners)
 
 
+def _darwin_temp_dir():
+    """The folder xcrun keeps its cache in, or ''.
+
+    That is confstr(_CS_DARWIN_USER_TEMP_DIR), which macOS hands every login session as
+    TMPDIR. With TMPDIR overridden the cache is simply not found: each shim call is slower,
+    never wrong. Read from the environment, never from a foreign function call.
+    """
+    if sys.platform != 'darwin':
+        return ''
+    return os.environ.get('TMPDIR', '')
+
+
+def _xcrun_cache(folder=None):
+    """macOS: the per-user xcrun cache file, or None.
+
+    /usr/bin/git, clang and make are xcrun shims. Without this one file readable each call
+    starts xcodebuild to find its tool (about 1.5 s instead of 0.07 s per git call), which
+    timed out orcexe's own suite in the read-restricted sandbox. It lists developer tool
+    paths only; it is read, never written, and only when it is our own regular file.
+    """
+    if not hasattr(os, 'getuid'):
+        return None
+    folder = _darwin_temp_dir() if folder is None else folder
+    if not folder or not os.path.isabs(folder):
+        return None
+    path = os.path.join(folder, 'xcrun_db')
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _foreign(path):
+        return None
+    return os.path.join(os.path.realpath(folder), 'xcrun_db')
+
+
 def _real_directory(path):
     """A directory that is not a link and whose parent chain does not move it."""
     try:
@@ -465,6 +500,7 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
     Outside a home, a binary's prefix is read. Under a home only the binary itself (and
     the link that names it), a venv's pyvenv.cfg, and specific library directories
     (Python's sys.path, node's lib/node_modules) are read; see _home_entry_problem.
+    On macOS the xcrun cache file is read too (_xcrun_cache).
     """
     search = env.get('PATH', os.defpath)
     reads, files, refused = set(), set(), {}
@@ -541,6 +577,9 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
         # Exactly the dependency tree the copy links to; never a link's target (P2-3).
         if _home_entry_problem(modules) is None:
             reads.add(os.path.realpath(modules))
+    cache = _xcrun_cache()
+    if cache:
+        files.add(cache)
     return sorted(reads), sorted(files), refused
 
 

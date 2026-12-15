@@ -193,6 +193,31 @@ class Tests(unittest.TestCase):
             os.kill(worker, signal.SIGKILL)
         self.assertFalse(alive, 'worker survived the runner being stopped')
 
+    def test_a_tree_that_cannot_be_removed_keeps_the_module_result(self):
+        # An escaped descendant still writing made rmtree fail with 'Directory not empty'
+        # and the whole module was reported as one error (orcexe's suite in its own gate).
+        passing = self.module('passing', 'import unittest\nclass T(unittest.TestCase):\n'
+                                         '    def test_ok(self): pass\n')
+        calls = []
+        real = runner.shutil.rmtree
+
+        def busy(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError(66, 'Directory not empty')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(runner.shutil, 'rmtree', side_effect=busy), \
+                mock.patch.object(runner.time, 'sleep'):
+            record = self.run_module(passing)
+        self.assertTrue(record['successful'], record)
+        self.assertEqual((record['tests'], record['issue']), (1, None))
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(Path(calls[1]).exists())
+        with mock.patch.object(runner.shutil, 'rmtree', side_effect=OSError(66, 'Directory not empty')), \
+                mock.patch.object(runner.time, 'sleep'):
+            record = self.run_module(passing)
+        self.assertTrue(record['successful'], record)
+
     def test_crash_and_timeout_fail_without_results(self):
         crash = self.module('crash', 'import os; os._exit(7)\n')
         record = self.run_module(crash)
