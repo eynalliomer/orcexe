@@ -327,10 +327,18 @@ def _blobs(path, oids, deadline):
     return blobs
 
 
+def _override_path(main):
+    """main/.orcexe/commands.yaml; a symbolic link there is refused before any read."""
+    override = main / ".orcexe" / "commands.yaml"
+    if os.path.islink(override):
+        raise _ConfigError("commands.yaml is a link")
+    return override
+
+
 def _detect(repo_path, base_commit, deadline=None):
     _require(isinstance(base_commit, str) and _SHA.fullmatch(base_commit), "base_commit")
     main, _ = _main_metadata(repo_path)
-    override = main / ".orcexe" / "commands.yaml"
+    override = _override_path(main)
     if os.path.lexists(override):
         try:
             data = miniyaml.load_path(override)
@@ -1000,7 +1008,7 @@ def declared_python(repo_path, base_commit, deadline=None, checkout=None):
     if checkout is None:
         _require(isinstance(base_commit, str) and _SHA.fullmatch(base_commit), "base_commit")
     main, _ = _main_metadata(repo_path)
-    override = main / ".orcexe" / "commands.yaml"
+    override = _override_path(main)
     if os.path.lexists(override):
         try:
             data = miniyaml.load_path(override)

@@ -1276,6 +1276,44 @@ class InterpreterTests(GitFixture):
         with self.assertRaisesRegex(gl._ConfigError, "interpreter"):
             gl.declared_python(self.main, base)
 
+    def test_commands_yaml_symlink_is_refused_without_reading_the_target(self):
+        base = self.define({"value.py": "VALUE = 4\n", ".python-version": "3.7\n"})
+        linked = self.linked()
+        override = self.main / ".orcexe" / "commands.yaml"
+        override.parent.mkdir(parents=True, exist_ok=True)
+        target = self.directory / "target.yaml"
+        cases = (
+            ("unknown key", "version: 1\nleakedkey123: leakedvalue456\ncommands: []\n"),
+            ("valid config", 'version: 1\npython: "3.10"\n'
+                             "commands: [{id: t, argv: [python3, -V]}]\n"),
+            ("dangling", None))
+        for label, text in cases:
+            with self.subTest(label=label):
+                if text is not None:
+                    target.write_text(text, encoding="utf-8")
+                elif target.exists():
+                    target.unlink()
+                if override.is_symlink():
+                    override.unlink()
+                override.symlink_to(target)
+                self.addCleanup(lambda: override.is_symlink() and override.unlink())
+                for repo in (self.main, linked):
+                    for call in (gl.detect_commands, gl.declared_python):
+                        with mock.patch.object(gl.miniyaml, "load_path") as load:
+                            with self.assertRaises(gl._ConfigError) as caught:
+                                call(repo, base)
+                        load.assert_not_called()
+                        message = str(caught.exception)
+                        self.assertEqual(message, "commands.yaml is a link")
+                        self.assertNotIn("leakedkey123", message)
+                        self.assertNotIn("leakedvalue456", message)
+        # A regular file at the same path is read again once the link is gone.
+        override.unlink()
+        GateTests.write(self.main, ".orcexe/commands.yaml",
+                        'version: 1\npython: "3.10"\ncommands: [{id: t, argv: [python3, -V]}]\n')
+        self.assertEqual(gl.declared_python(linked, base), ("3.10", "commands.yaml"))
+        self.assertEqual(gl.detect_commands(self.main, base)[0].argv, ["python3", "-V"])
+
     def test_resolution_by_probed_version_on_path_then_standard_locations(self):
         base = self.define({".python-version": "3.7\n"})
         self.fake(self.bin, "python3", "3.12")
