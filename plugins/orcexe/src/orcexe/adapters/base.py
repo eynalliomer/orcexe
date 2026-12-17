@@ -27,6 +27,7 @@ import shutil
 import threading
 import secrets
 import stat
+import sys
 
 from orcexe import envfilter, gitutil, proc, redact
 from orcexe.manifest import Manifest, load_manifest, meets_min_version
@@ -145,6 +146,12 @@ def _redact_final_with_reason(text, warnings=None):
         return redact.redact_text(text), reason
 
 
+def _dir_open_flags():
+    """Use search-only directory access on macOS, including Python 3.9."""
+    access = getattr(os, "O_SEARCH", 0x40100000) if sys.platform == "darwin" else os.O_RDONLY
+    return access | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
 def _write_parent(path):
     """Open each parent without following executor-planted directory links."""
     path = Path(path).absolute()
@@ -152,14 +159,14 @@ def _write_parent(path):
     if len(path.parts) > 1 and path.parts[1] in ("tmp", "var", "etc"):
         prefix = Path(path.anchor) / path.parts[1]
         path = prefix.resolve().joinpath(*path.parts[2:])
-    fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(path.anchor, _dir_open_flags())
     try:
         for part in path.parts[1:-1]:
             try:
                 os.mkdir(part, mode=0o700, dir_fd=fd)
             except FileExistsError:
                 pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            child = os.open(part, _dir_open_flags(), dir_fd=fd)
             os.close(fd)
             fd = child
         return fd, path.name
