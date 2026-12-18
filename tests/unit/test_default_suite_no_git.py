@@ -60,43 +60,69 @@ def git_backed_modules():
     return backed
 
 
-def _is_root(node):
+def _is_root(node, names=ROOT_NAMES):
     """ROOT itself (not a subpath such as ROOT / 'tests/fixtures')."""
     if isinstance(node, ast.Name):
-        return node.id in ROOT_NAMES
+        return node.id in names
     if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
         name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
         return (name in ('str', 'fspath', 'resolve') and
-                any(_is_root(arg) for arg in node.args + [getattr(node.func, 'value', None)]
+                any(_is_root(arg, names) for arg in node.args + [getattr(node.func, 'value', None)]
                     if arg is not None))
     return False
 
 
-def _is_git_path(node):
+def _is_git_path(node, names=ROOT_NAMES):
     return (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and
-            _is_root(node.left) and isinstance(node.right, ast.Constant) and
+            _is_root(node.left, names) and isinstance(node.right, ast.Constant) and
             isinstance(node.right.value, str) and
             node.right.value.strip('/').split('/')[0] == '.git')
 
 
+def _is_git_program(node):
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return False
+    path = node.value.replace('\\', '/')
+    absolute = path.startswith('/') or (len(path) > 2 and path[0].isalpha() and
+                                        path[1:3] == ':/')
+    return path == 'git' or (absolute and path.rsplit('/', 1)[-1] in ('git', 'git.exe'))
+
+
 def reasons(tree, git_modules):
     """Ways the parsed source hands this repository's root to git."""
+    names = set(ROOT_NAMES)
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            target = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target = node.targets[0]
+            elif isinstance(node, ast.AnnAssign):
+                target = node.target
+            if (isinstance(target, ast.Name) and target.id not in names and
+                    _is_root(node.value, names)):
+                names.add(target.id)
+                changed = True
     found = []
     for node in ast.walk(tree):
-        if _is_git_path(node):
+        if _is_git_path(node, names):
             found.append('joins ROOT with .git')
         if (isinstance(node, (ast.List, ast.Tuple)) and node.elts and
-                isinstance(node.elts[0], ast.Constant) and node.elts[0].value == 'git' and
-                any(_is_root(element) for element in node.elts[1:])):
+                _is_git_program(node.elts[0]) and
+                any(_is_root(element, names) for element in node.elts[1:])):
             found.append('passes ROOT to git')
         if not isinstance(node, ast.Call):
             continue
-        if any(keyword.arg == 'cwd' and _is_root(keyword.value) for keyword in node.keywords):
+        if any(keyword.arg == 'cwd' and _is_root(keyword.value, names) for keyword in node.keywords):
             found.append('runs a child in ROOT')
         func = node.func
+        if ((isinstance(func, ast.Name) and func.id == 'prepare_repo') or
+                (isinstance(func, ast.Attribute) and func.attr == 'prepare_repo')):
+            found.append('calls prepare_repo (archives ROOT)')
         if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and
                 func.value.id in git_modules and
-                any(_is_root(arg) for arg in node.args + [k.value for k in node.keywords])):
+                any(_is_root(arg, names) for arg in node.args + [k.value for k in node.keywords])):
             found.append('{}.{}(ROOT)'.format(func.value.id, func.attr))
     return found
 
@@ -184,12 +210,41 @@ class DefaultSuiteNoGitTests(unittest.TestCase):
         self.assertEqual(check("subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', x])"),
                          ['passes ROOT to git'])
         self.assertEqual(check("argv = ('git', '-C', ROOT, 'archive')"), ['passes ROOT to git'])
+        self.assertEqual(check("subprocess.run(['/usr/bin/git', '-C', str(ROOT), 'status'])"),
+                         ['passes ROOT to git'])
+        self.assertEqual(check("argv = ('/usr/bin/git', '-C', ROOT, 'archive')"),
+                         ['passes ROOT to git'])
+        self.assertEqual(check(r"subprocess.run([r'C:\\Git\\git.exe', '-C', ROOT, 'status'])"),
+                         ['passes ROOT to git'])
+        self.assertEqual(check("repo = ROOT\nsubprocess.run(['git', '-C', repo, 'log'])"),
+                         ['passes ROOT to git'])
+        self.assertEqual(check("repo = str(ROOT)\nsubprocess.run(argv, cwd=repo)"),
+                         ['runs a child in ROOT'])
+        self.assertEqual(check("repo = ROOT\nhistory.scan(repo)"), ['history.scan(ROOT)'])
+        self.assertEqual(check("repo = str(ROOT)\nhistory.scan(repo=repo)"),
+                         ['history.scan(ROOT)'])
+        self.assertEqual(check("repo: Path = ROOT\n(repo / '.git/HEAD').exists()"),
+                         ['joins ROOT with .git'])
+        self.assertEqual(check("def helper():\n    repo = base\n    history.scan(repo)\n"
+                               "base = ROOT"), ['history.scan(ROOT)'])
+        self.assertEqual(check("repo = ROOT\nsubprocess.run(argv, cwd=repo.resolve())"),
+                         ['runs a child in ROOT'])
+        self.assertEqual(check("PROBE.prepare_repo(Path(d), commit)"),
+                         ['calls prepare_repo (archives ROOT)'])
+        self.assertEqual(check("prepare_repo(d, commit)"),
+                         ['calls prepare_repo (archives ROOT)'])
         for allowed in ("history.scan(ROOT / 'tests/fixtures')", "history.scan(self.main)",
                         "subprocess.run(argv, cwd=self.main)", "(ROOT / 'README.md').read_text()",
                         "tempfile.TemporaryDirectory(dir=str(ROOT))", "other.scan(ROOT)",
                         "(self.main / '.git/index').read_bytes()",
                         "subprocess.run(['git', '-C', str(self.main), 'add', '.'])",
-                        "subprocess.run(['ls', str(ROOT)])"):
+                        "subprocess.run(['ls', str(ROOT)])",
+                        "repo = self.main\nsubprocess.run(['git', '-C', repo, 'add', '.'])",
+                        "subprocess.run(['/usr/bin/ls', str(ROOT)])",
+                        "repo = ROOT / 'tests/fixtures'\nhistory.scan(repo)",
+                        "repo = ROOT\nhistory.scan(repo / 'tests/fixtures')",
+                        "repo: Path\nsubprocess.run(argv, cwd=repo)",
+                        "subprocess.run(['./git', str(ROOT)])"):
             with self.subTest(source=allowed):
                 self.assertEqual(check(allowed), [])
 
