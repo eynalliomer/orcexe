@@ -55,7 +55,8 @@ def run_when_ready(runner, argv, ready, add_cleanup, start=None, **options):
     launch = dict(cwd=options["cwd"], env=options["env"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, bufsize=0, **spawn)
-    process = subprocess.Popen(argv, **launch)
+    resolved = proc._resolve_program(argv, options["env"])
+    process = subprocess.Popen(resolved, **launch)
 
     def cleanup():
         # Also own cleanup when a deliberately broken runner leaves a tree.
@@ -86,7 +87,7 @@ def run_when_ready(runner, argv, ready, add_cleanup, start=None, **options):
     wait_for(ready)
 
     def supplied_process(*args, **kwargs):
-        if args != (argv,) or kwargs != launch:
+        if args != (resolved,) or kwargs != launch:
             raise AssertionError("prepared child differs from runner's launch request")
         if start is not None:
             start()

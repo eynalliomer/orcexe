@@ -2,6 +2,7 @@
 
 import codecs
 from dataclasses import dataclass
+import errno
 import os
 import queue
 import select
@@ -30,6 +31,24 @@ class ProcResult:
 _CHUNK = 16384
 _POLL = 0.02
 _DRAIN = 0.5
+
+
+def _is_windows():
+    return os.name == "nt"
+
+
+def _resolve_program(argv, env):
+    """Resolve bare POSIX programs using only absolute PATH entries."""
+    program = argv[0]
+    if _is_windows() or os.sep in program or (os.altsep and os.altsep in program):
+        return list(argv)
+    for entry in env.get("PATH", os.defpath).split(os.pathsep):
+        if not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, program)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return [candidate] + list(argv[1:])
+    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
 
 
 class _Lines:
@@ -345,8 +364,9 @@ def run(argv, *, cwd, env, timeout_s, stall_s, on_line=None, on_stderr_line=None
         if os.name == "nt":
             job = _WindowsJob()
             options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 4}
+        resolved = _resolve_program(argv, env)
         process = subprocess.Popen(
-            argv, cwd=cwd, env=env, stdin=incoming if incoming is not None else subprocess.DEVNULL,
+            resolved, cwd=cwd, env=env, stdin=incoming if incoming is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, **options
         )
         if job is not None:
