@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -228,6 +229,78 @@ class Tests(unittest.TestCase):
         with mock.patch.object(runner.time, 'sleep'):
             self.assertTrue(runner._remove_tree(str(tree)))
         self.assertFalse(tree.exists())
+
+    def test_permission_repair_does_not_change_a_linked_outside_directory(self):
+        tree = self.directory / 'tree'
+        locked = tree / 'locked'
+        locked.mkdir(parents=True)
+        (locked / 'file').write_text('x')
+        outside = self.directory / 'outside'
+        outside.mkdir(mode=0o750)
+        original_mode = stat.S_IMODE(outside.stat().st_mode)
+        (locked / 'out').symlink_to(outside, target_is_directory=True)
+        locked.chmod(0o500)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+        with mock.patch.object(runner.time, 'sleep'):
+            self.assertTrue(runner._remove_tree(str(tree)))
+        self.assertFalse(tree.exists())
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), original_mode)
+
+    def test_a_linked_tree_root_is_not_walked_or_repaired(self):
+        outside = self.directory / 'outside'
+        locked = outside / 'locked'
+        locked.mkdir(parents=True)
+        (locked / 'file').write_text('x')
+        locked.chmod(0o500)
+        self.addCleanup(lambda: locked.chmod(0o700))
+        original_mode = stat.S_IMODE(outside.stat().st_mode)
+        tree = self.directory / 'tree'
+        tree.symlink_to(outside, target_is_directory=True)
+        with mock.patch.object(runner.time, 'sleep') as sleep, \
+                mock.patch.object(runner.os, 'walk', wraps=os.walk) as walk, \
+                redirect_stderr(io.StringIO()) as warned:
+            self.assertFalse(runner._remove_tree(str(tree)))
+        walk.assert_not_called()
+        self.assertEqual(sleep.call_args_list, [mock.call(0), mock.call(.2), mock.call(1)])
+        self.assertEqual(warned.getvalue(), 'warning: left temporary tree ' + str(tree) + '\n')
+        self.assertTrue(tree.is_symlink())
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), original_mode)
+        self.assertEqual(stat.S_IMODE(locked.stat().st_mode), 0o500)
+        self.assertEqual((locked / 'file').read_text(), 'x')
+
+    def test_permission_repair_uses_only_supported_nofollow_operations(self):
+        tree = self.directory / 'tree'
+        locked = tree / 'locked'
+        locked.mkdir(parents=True)
+        outside = self.directory / 'outside'
+        outside.mkdir()
+        (tree / 'out').symlink_to(outside, target_is_directory=True)
+        for supports_chmod in (True, False):
+            with self.subTest(supports_chmod=supports_chmod):
+                locked.chmod(0o500)
+                self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+                with mock.patch.object(runner.shutil, 'rmtree', side_effect=[OSError(), None]), \
+                        mock.patch.object(runner.time, 'sleep'), \
+                        mock.patch.object(runner.os, 'chmod', wraps=os.chmod) as chmod, \
+                        mock.patch.object(runner.os, 'open', wraps=os.open) as open_directory, \
+                        mock.patch.object(runner.os, 'fchmod', wraps=os.fchmod) as fchmod, \
+                        mock.patch.object(runner.os, 'close', wraps=os.close) as close, \
+                        mock.patch.object(runner.os, 'supports_follow_symlinks',
+                                          {chmod} if supports_chmod else set()):
+                    self.assertTrue(runner._remove_tree(str(tree)))
+                if supports_chmod:
+                    chmod.assert_called_once_with(str(locked), 0o700, follow_symlinks=False)
+                    open_directory.assert_not_called()
+                    fchmod.assert_not_called()
+                    close.assert_not_called()
+                else:
+                    chmod.assert_not_called()
+                    open_directory.assert_called_once_with(
+                        str(locked), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | os.O_NOFOLLOW)
+                    descriptor = fchmod.call_args.args[0]
+                    fchmod.assert_called_once_with(descriptor, 0o700)
+                    close.assert_called_once_with(descriptor)
+                self.assertEqual(stat.S_IMODE(locked.stat().st_mode), 0o700)
 
     def test_crash_and_timeout_fail_without_results(self):
         crash = self.module('crash', 'import os; os._exit(7)\n')

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -97,10 +98,23 @@ def _remove_tree(path):
             return True
         except OSError:
             # As TemporaryDirectory does: a test may leave a read-only directory behind.
+            if os.path.islink(path):
+                continue
             for root, folders, _ in os.walk(path):
                 for name in folders:
                     try:
-                        os.chmod(os.path.join(root, name), 0o700)
+                        target = os.path.join(root, name)
+                        if stat.S_ISLNK(os.lstat(target).st_mode):
+                            continue
+                        if os.chmod in os.supports_follow_symlinks:
+                            os.chmod(target, 0o700, follow_symlinks=False)
+                        else:
+                            descriptor = os.open(
+                                target, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | os.O_NOFOLLOW)
+                            try:
+                                os.fchmod(descriptor, 0o700)
+                            finally:
+                                os.close(descriptor)
                     except OSError:
                         pass
     print('warning: left temporary tree ' + str(path), file=sys.stderr)
