@@ -1045,11 +1045,12 @@ def declared_python(repo_path, base_commit, deadline=None, checkout=None):
     return None, "PATH"
 
 
-def _probe_python(interpreter, cwd, env, timeout, deadline, cwd_identity=None):
+def _probe_python(interpreter, cwd, env, timeout, deadline, cwd_identity=None, isolated=False):
     """Run the interpreter inside the project sandbox: ("M.m", sys.executable) or None."""
     lines = []
     try:
-        probe = isolation.run([interpreter, '-c', _PYTHON_PROBE], cwd=str(cwd), env=env, cwd_identity=cwd_identity,
+        argv = [interpreter] + (['-I', '-S'] if isolated else []) + ['-c', _PYTHON_PROBE]
+        probe = isolation.run(argv, cwd=str(cwd), env=env, cwd_identity=cwd_identity,
                               on_line=lines.append, stall_s=None,
                               timeout_s=max(.001, min(timeout, deadline - time.monotonic())))
     except (OSError, subprocess.TimeoutExpired):
@@ -1074,13 +1075,28 @@ def project_python(repo_path, base_commit, cwd, env, timeout, deadline, probe_pa
     return resolve_python(declared, source, cwd, env, timeout, deadline, probe_path, cwd_identity)
 
 
-def resolve_python(declared, source, cwd, env, timeout, deadline, probe_path=True, cwd_identity=None):
+def resolve_python(declared, source, cwd, env, timeout, deadline, probe_path=True, cwd_identity=None,
+                   checkouts=None):
     """project_python's resolution step for a declaration read earlier from the base."""
+    def allowed(path):
+        if checkouts is None:
+            return True
+        from orcexe.executor_tests import _checkout_problem
+        return not _checkout_problem(path, checkouts)
+
+    def probe(path):
+        if not allowed(path):
+            return None
+        result = _probe_python(path, cwd, env, timeout, deadline, cwd_identity,
+                               isolated=checkouts is not None)
+        return result if result and allowed(result[1]) else None
+
     search = env.get("PATH", os.defpath)
     if declared is None:
         found = shutil.which("python3", path=search)
-        probed = (_probe_python(found, cwd, env, timeout, deadline, cwd_identity)
-                  if found and probe_path else None)
+        if found and not allowed(found):
+            found = None
+        probed = probe(found) if found and probe_path else None
         return dict(declared=None, source="PATH", path=None, which=found,
                     version=probed[0] if probed else None,
                     executable=probed[1] if probed else "unavailable")
@@ -1096,7 +1112,7 @@ def resolve_python(declared, source, cwd, env, timeout, deadline, probe_path=Tru
     for candidate in candidates:
         if time.monotonic() >= deadline:
             break
-        probed = _probe_python(candidate, cwd, env, timeout, deadline, cwd_identity)
+        probed = probe(candidate)
         if probed and probed[0] == declared:
             return dict(declared=declared, source=source, path=candidate, which=candidate,
                         version=declared, executable=probed[1])

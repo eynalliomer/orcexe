@@ -97,9 +97,22 @@ TOOL_SPEC = dict(
 python = sys.executable
 _BOOT = ('import sys; sys.path.insert(0, sys.argv[1]); from orcexe import executor_tests; '
          'sys.exit(executor_tests.serve(sys.argv[2], sys.argv[3]))')
-_PYTHON_PATHS = ('import json, sys\n'
-                 'print(json.dumps([sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]'
-                 ' + [p for p in sys.path if p]))')
+_PYTHON_PATHS = '''import json, os, site, sys
+prefixes = [sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix]
+site_prefixes = [sys.prefix, sys.exec_prefix]
+venv = os.path.dirname(os.path.dirname(sys.executable))
+cfg = os.path.join(venv, 'pyvenv.cfg')
+if os.path.isfile(cfg):
+    prefixes[0] = prefixes[2] = venv
+    site_prefixes = [venv]
+    with open(cfg, encoding='utf-8') as handle:
+        for line in handle:
+            key, sep, value = line.partition('=')
+            if sep and key.strip().lower() == 'include-system-site-packages':
+                if value.strip().lower() == 'true':
+                    site_prefixes += [sys.base_prefix, sys.base_exec_prefix]
+print(json.dumps(prefixes + [p for p in sys.path if p] + site.getsitepackages(site_prefixes)))
+'''
 
 
 @dataclass(frozen=True)
@@ -364,6 +377,9 @@ def _home_entry_problem(path):
     never a bare home subdirectory (~/.local) and never a project root (.git or .env).
     """
     resolved = Path(path).resolve()
+    for ancestor in (resolved, *resolved.parents):
+        if os.path.lexists(ancestor / '.git'):
+            return 'project root with .git: ' + str(ancestor)
     home = _home_of(resolved)
     if home is None:
         return _project_root(resolved) if _allowed_read(resolved) else 'not an allowed read: ' + str(resolved)
@@ -381,7 +397,7 @@ def _python_paths(executable, env, deadline):
     """
     lines = []
     with tempfile.TemporaryDirectory(prefix='orcexe-python-') as raw:
-        result = isolation.run([executable, '-c', _PYTHON_PATHS], cwd=raw, env=env, on_line=lines.append,
+        result = isolation.run([executable, '-I', '-S', '-c', _PYTHON_PATHS], cwd=raw, env=env, on_line=lines.append,
                                stall_s=None, timeout_s=max(.001, min(30, deadline - time.monotonic())))
     if result.status != 'exited' or result.returncode != 0 or len(lines) != 1:
         return None
@@ -413,6 +429,18 @@ def _links(path, depth=40):
         else:
             return found
     return found
+
+
+def _checkout_problem(path, checkouts):
+    """Check lexical names as well as targets: resolving alone hides links out of a checkout."""
+    paths = [os.path.abspath(path), *_links(path), os.path.realpath(path)]
+    for checkout in checkouts:
+        roots = {Path(os.path.abspath(checkout)), Path(os.path.realpath(checkout))}
+        for candidate in paths:
+            candidate = Path(os.path.abspath(candidate))
+            if any(candidate == root or root in candidate.parents for root in roots):
+                return 'inside a checkout'
+    return None
 
 
 def _search_path(value, main):
@@ -504,7 +532,7 @@ def _real_directory(path):
                                                       os.path.basename(path)))
 
 
-def _toolchain(commands, env, interpreter, deadline, main=None):
+def _toolchain(commands, env, interpreter, deadline, main=None, checkouts=None):
     """(read directories, exact read files, {command id: reason it cannot run read-restricted}).
 
     Outside a home, a binary's prefix is read. Under a home only the binary itself (and
@@ -514,11 +542,12 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
     """
     search = env.get('PATH', os.defpath)
     reads, files, refused = set(), set(), {}
+    checkouts = ([main] if main is not None else []) if checkouts is None else checkouts
 
     def binary(found, wanted):
         real = os.path.realpath(found)
-        if main is not None and _inside(real, main):
-            return 'binary inside the repository'
+        if _checkout_problem(found, checkouts):
+            return 'binary inside a checkout'
         if _foreign(found):
             # A binary (or its link or folder) another user could have planted: probing
             # runs it under the gate profile (review 5, P2-1).
@@ -554,6 +583,8 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
             paths = _python_paths(found, env, deadline)
             if paths is None:
                 problem = 'interpreter paths could not be observed'
+            elif any(_checkout_problem(path, checkouts) for path in paths):
+                problem = 'interpreter path inside a checkout'
             else:
                 for prefix in paths[:4]:
                     if _home_of(prefix) is None:
@@ -585,7 +616,9 @@ def _toolchain(commands, env, interpreter, deadline, main=None):
     modules = os.path.join(str(main), 'node_modules') if main is not None else None
     if modules and _real_directory(modules):
         # Exactly the dependency tree the copy links to; never a link's target (P2-3).
-        if _home_entry_problem(modules) is None:
+        # This explicit dependency grant lives below main's .git by design; the
+        # interpreter-derived paths above must still reject every .git ancestor.
+        if (_allowed_read(main) and _allowed_read(modules) and _project_root(modules) is None):
             reads.add(os.path.realpath(modules))
     cache = _xcrun_cache()
     if cache:
@@ -685,13 +718,22 @@ def check(config, directory, copier=None, cancel=None):
         env['PATH'] = _search_path(env.get('PATH'), main)
         python_config = config['python']
         interpreter = None
-        if python_config['declared']:
+        try:
+            checkouts = gitutil.worktrees(main)
+        except gitutil.GitError:
+            checkouts = None
+        refused = {c['id']: 'checkouts could not be listed' for c in commands
+                   if checkouts is None and Path(c['argv'][0]).name.startswith('python')}
+        if python_config['declared'] and checkouts is not None:
             # Probe in an empty directory, never in the executor-controlled copy.
             with tempfile.TemporaryDirectory(prefix='orcexe-python-') as empty:
                 interpreter = gate_lite.resolve_python(python_config['declared'], python_config['source'],
                                                        Path(empty).resolve(), env, config['command_timeout_s'],
-                                                       deadline, probe_path=False)
-        reads, files, refused = _toolchain(commands, env, interpreter, deadline, main)
+                                                       deadline, probe_path=False, checkouts=checkouts)
+        reads, files, toolchain_refused = _toolchain(
+            [c for c in commands if c['id'] not in refused], env, interpreter, deadline, main,
+            checkouts=checkouts)
+        refused.update(toolchain_refused)
         sandbox = dict(reads=reads, read_files=files, cwd_identity=identity)
         true = '/usr/bin/true' if os.path.exists('/usr/bin/true') else '/bin/true'
         probe = isolation.run([true], cwd=str(copy), env=env, **sandbox, timeout_s=30, stall_s=None)

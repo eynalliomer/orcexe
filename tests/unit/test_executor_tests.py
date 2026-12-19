@@ -7,16 +7,29 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
-from orcexe import executor_tests, gate_lite, isolation, proc
+from orcexe import executor_tests, gate_lite, gitutil, isolation, proc
 from orcexe.adapters import ClaudeCodeAdapter, RunRequest
 
 
 def _result(status='exited', returncode=0, truncated=0):
     return proc.ProcResult(status, returncode, 0.01, 0, 0, truncated, '', False, None)
+
+
+def _hide_enclosing_git(directory):
+    """Model an outside tree even when the runner's TMPDIR is below a checkout.
+
+    Git markers created inside the fixture remain visible to the path checks.
+    """
+    enclosing = {str(parent / '.git') for parent in Path(directory).resolve().parents}
+    lexists = os.path.lexists
+    return mock.patch.object(os.path, 'lexists', side_effect=lambda path:
+                             False if os.fspath(path) in enclosing else lexists(path))
 
 
 class ExecutorTestsFixture(GitFixture):
@@ -345,7 +358,7 @@ class ResultTests(ExecutorTestsFixture):
         (root / '.git').mkdir()
         with mock.patch.object(executor_tests, '_home_of', return_value=None):
             self.assertIn('project root with .git', executor_tests._home_entry_problem(root))
-            self.assertIsNone(executor_tests._home_entry_problem(root / 'src'))
+            self.assertIn('project root with .git', executor_tests._home_entry_problem(root / 'src'))
 
     def test_real_sandbox_blocks_writes_outside_the_copy_and_network(self):
         if isolation.backend() == 'none':
@@ -422,6 +435,165 @@ def _python_reads(case):
     case.assertEqual(refused, {})
     case.read_files = files
     return reads
+
+
+class InterpreterCheckoutTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='orcexe-probes-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        enclosing = _hide_enclosing_git(self.root)
+        enclosing.start()
+        self.addCleanup(enclosing.stop)
+        self.main, self.linked = self.root / 'main', self.root / 'linked'
+        self.main.mkdir()
+        self.linked.mkdir()
+        self.checkouts = [str(self.main), str(self.linked)]
+        self.deadline = time.monotonic() + 30
+
+    def toolchain(self, binary, paths=None):
+        with mock.patch.object(executor_tests, '_python_paths', return_value=paths) as probe, \
+                mock.patch.object(executor_tests, '_xcrun_cache', return_value=None):
+            value = executor_tests._toolchain(
+                [dict(id='py', argv=[str(binary), '-V'])], dict(PATH=os.defpath), None,
+                self.deadline, self.main, checkouts=self.checkouts)
+        return value, probe
+
+    def test_checkout_binary_link_hops_and_real_targets_are_never_probed(self):
+        outside = self.root / 'python3'
+        outside.write_text('must never run')
+        outside.chmod(0o755)
+        venv = self.main / '.venv' / 'bin' / 'python3'
+        venv.parent.mkdir(parents=True)
+        venv.symlink_to(outside)
+        sibling = self.linked / 'python3'
+        sibling.write_text('must never run')
+        sibling.chmod(0o755)
+        via_hop = self.root / 'python-hop'
+        via_hop.symlink_to(venv)
+        via_target = self.root / 'python-target'
+        via_target.symlink_to(sibling)
+        for binary in (venv, sibling, via_hop, via_target):
+            with self.subTest(binary=binary):
+                (reads, files, refused), probe = self.toolchain(binary)
+                self.assertEqual((reads, files, refused), ([], [], {'py': 'binary inside a checkout'}))
+                probe.assert_not_called()
+        self.assertIsNone(executor_tests._checkout_problem(self.root / 'main-other/python3', self.checkouts))
+
+    def test_reported_prefixes_and_entries_inside_any_checkout_are_refused(self):
+        outside = self.root / 'bin/python3'
+        outside.parent.mkdir()
+        outside.write_text('unused')
+        outside.chmod(0o755)
+        for reported in (self.main / 'src', self.linked):
+            for index in (0, 1, 2, 3, 4):
+                paths = ['/opt/python'] * 5
+                paths[index] = str(reported)
+                with self.subTest(path=reported, index=index):
+                    (reads, _, refused), probe = self.toolchain(outside, paths)
+                    self.assertEqual(refused, {'py': 'interpreter path inside a checkout'})
+                    self.assertEqual(reads, [])
+                    probe.assert_called_once()
+
+    def test_check_lists_once_and_never_runs_checkout_binaries(self):
+        outside = self.root / 'python3'
+        outside.write_text('must never run')
+        outside.chmod(0o755)
+        venv = self.main / '.venv/bin/python3'
+        venv.parent.mkdir(parents=True)
+        venv.symlink_to(outside)
+        sibling = self.linked / 'python3'
+        sibling.write_text('must never run')
+        sibling.chmod(0o755)
+        config = executor_tests.empty_config(self.linked)
+        config.update(main=str(self.main), python=dict(declared='3.12', source='commands.yaml'),
+                      commands=[dict(id=name, argv=[str(path), '-V'], timeout_s=None)
+                                for name, path in (('venv', venv), ('sibling', sibling))])
+        copy = self.root / 'copy'
+        copy.mkdir()
+        with mock.patch.object(gitutil, 'worktrees', return_value=self.checkouts) as listing, \
+                mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
+                mock.patch.object(isolation, 'run', return_value=_result()) as run, \
+                mock.patch.object(gate_lite, 'resolve_python', return_value=None) as resolve, \
+                mock.patch.object(executor_tests, '_python_paths') as paths, \
+                mock.patch.object(executor_tests, '_remove'):
+            error, _, _, results = executor_tests.check(
+                config, self.root, copier=lambda scratch, deadline: (copy, []))
+        self.assertIsNone(error)
+        self.assertEqual(results, {'venv': 'not run (binary inside a checkout)',
+                                   'sibling': 'not run (binary inside a checkout)'})
+        listing.assert_called_once_with(self.main)
+        resolve.assert_called_once()
+        self.assertEqual(resolve.call_args.kwargs['checkouts'], self.checkouts)
+        paths.assert_not_called()
+        self.assertEqual([Path(c.args[0][0]).name for c in run.call_args_list], ['true'])
+
+    def test_git_marker_in_any_ancestor_refuses_home_and_nonhome_entries(self):
+        entry = self.main / 'src/deep'
+        entry.mkdir(parents=True)
+        for directory in (self.main / '.git', self.main / 'src/.git'):
+            directory.write_text('gitdir: elsewhere')
+            for home in (None, str(self.root)):
+                with self.subTest(marker=directory, home=home), \
+                        mock.patch.object(executor_tests, '_home_of', return_value=home):
+                    self.assertIn('project root with .git', executor_tests._home_entry_problem(entry))
+            directory.unlink()
+
+    def test_isolated_path_probe_restores_outside_venv_site_packages_without_loading_them(self):
+        import site
+        venv = self.root / 'venv'
+        (venv / 'bin').mkdir(parents=True)
+        binary = venv / 'bin/python3'
+        binary.symlink_to(sys.executable)
+        cfg = venv / 'pyvenv.cfg'
+        base = str(self.root / 'base')
+        for include in (False, True):
+            cfg.write_text('Include-System-Site-Packages = ' + ('TrUe' if include else 'false') + '\n')
+            site_prefixes = [str(venv)] + ([base, base] if include else [])
+            expected_sites = site.getsitepackages(site_prefixes)
+            def run(argv, **kwargs):
+                self.assertEqual(argv[:4], [str(binary), '-I', '-S', '-c'])
+                output = io.StringIO()
+                with mock.patch.object(sys, 'executable', str(binary)), \
+                        mock.patch.object(sys, 'base_prefix', base), \
+                        mock.patch.object(sys, 'base_exec_prefix', base), \
+                        mock.patch.object(sys, 'path', ['', '/stdlib']), \
+                        mock.patch.object(sys, 'stdout', output):
+                    exec(argv[4], {})
+                kwargs['on_line'](output.getvalue().strip())
+                return _result()
+            with self.subTest(include=include), mock.patch.object(isolation, 'run', side_effect=run):
+                paths = executor_tests._python_paths(str(binary), {}, self.deadline)
+            self.assertEqual(paths, [str(venv), base, str(venv), base]
+                             + ['/stdlib'] + expected_sites)
+            for folder in site.getsitepackages([str(venv)]):
+                Path(folder).mkdir(parents=True, exist_ok=True)
+            (reads, files, refused), _ = self.toolchain(binary, paths)
+            self.assertEqual(refused, {})
+            self.assertTrue(set(site.getsitepackages([str(venv)])) <= set(reads))
+
+    def test_unreadable_checkout_list_refuses_every_python_command_without_probing(self):
+        config = executor_tests.empty_config(self.linked)
+        config.update(main=str(self.main), python=dict(declared='3.12', source='commands.yaml'),
+                      commands=[dict(id=name, argv=[name, '-V'], timeout_s=None)
+                                for name in ('python3', 'python', '/bin/python3', './python3')])
+        copy = self.root / 'copy'
+        copy.mkdir()
+        with mock.patch.object(gitutil, 'worktrees', side_effect=gitutil.GitError('unreadable')) as listing, \
+                mock.patch.object(isolation, 'backend', return_value='seatbelt'), \
+                mock.patch.object(isolation, 'run', return_value=_result()) as run, \
+                mock.patch.object(gate_lite, 'resolve_python') as resolve, \
+                mock.patch.object(executor_tests, '_python_paths') as paths, \
+                mock.patch.object(executor_tests, '_remove'):
+            error, _, _, results = executor_tests.check(
+                config, self.root, copier=lambda scratch, deadline: (copy, []))
+        self.assertIsNone(error)
+        self.assertEqual(results, {c['id']: 'not run (checkouts could not be listed)' for c in config['commands']})
+        listing.assert_called_once_with(self.main)
+        resolve.assert_not_called()
+        paths.assert_not_called()
+        self.assertEqual(len(run.call_args_list), 1)
+        self.assertIn(Path(run.call_args.args[0][0]).name, ('true',))
 
 
 class XcrunCacheTests(ExecutorTestsFixture):
@@ -605,7 +777,8 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
 
     def test_home_rooted_toolchain_is_narrowed(self):
         home = self.home
-        with mock.patch.object(isolation, 'homes', return_value=[str(home)]):
+        with _hide_enclosing_git(home), \
+                mock.patch.object(isolation, 'homes', return_value=[str(home)]):
             self.assertFalse(executor_tests._allowed_read('/'))
             self.assertFalse(executor_tests._allowed_read(str(home)))
             self.assertFalse(executor_tests._allowed_read(str(home.parent)))
@@ -630,7 +803,6 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             python = venv / 'bin' / 'python3'
             python.symlink_to(sys.executable)
             (home / '.local' / 'lib').mkdir()
-            (project / '.git').mkdir()
 
             def toolchain(entries):
                 with mock.patch.object(executor_tests, '_python_paths',
@@ -644,7 +816,6 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             self.assertNotIn(str(venv), reads)
             self.assertFalse(any(r in (str(home), str(home / '.local'), str(project)) for r in reads))
             for entry, reason in ((home / '.local', 'bare home subdirectory'),
-                                  (project, 'project root with .git'),
                                   (home / '.codex', 'credential or home location')):
                 if not entry.exists():
                     entry.mkdir()
@@ -655,6 +826,9 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             (project / 'src' / '.env').write_text('X=1')
             _, _, refused = toolchain([project / 'src'])
             self.assertIn('project root with .env', refused['py'])
+            (project / '.git').mkdir()
+            _, _, refused = toolchain([site])
+            self.assertIn('project root with .git', refused['py'])
 
     def test_node_modules_target_is_the_only_extra_read(self):
         (self.main / 'node_modules' / 'pkg').mkdir(parents=True)

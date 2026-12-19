@@ -282,6 +282,34 @@ class GitUtilTests(GitFixture):
                 gitutil._porcelain(text)
 
 
+class WorktreeListTests(unittest.TestCase):
+    def observe(self, output='', result=None):
+        def run(argv, **kwargs):
+            self.assertEqual(argv[-4:], ['worktree', 'list', '--porcelain', '-z'])
+            if output:
+                kwargs['on_line'](output)
+            return result or proc.ProcResult('exited', 0, 0, 0, 0, 0, '', False, None)
+        with mock.patch.object(gitutil.proc, 'run', side_effect=run):
+            return gitutil.worktrees('/main')
+
+    def test_main_and_all_linked_worktrees_preserve_special_names(self):
+        self.assertEqual(self.observe('worktree /main\0HEAD abc\0branch refs/heads/main\0\0'
+                                     'worktree /linked space\n雪\0HEAD abc\0detached\0\0'
+                                     'worktree /other\0HEAD abc\0locked reason\0\0'),
+                         ['/main', '/linked space\n雪', '/other'])
+
+    def test_missing_malformed_incomplete_and_failed_lists_raise(self):
+        for text in ('', 'HEAD abc\0\0', 'worktree relative\0\0',
+                     'worktree /main\0\0broken\0\0', 'worktree /main', 'worktree /main\0'):
+            with self.subTest(text=text), self.assertRaises(gitutil.GitError):
+                self.observe(text)
+        for result in (proc.ProcResult('timeout', None, 0, 0, 0, 0, '', False, None),
+                       proc.ProcResult('exited', 1, 0, 0, 0, 0, '', False, None),
+                       proc.ProcResult('exited', 0, 0, 0, 0, 1, '', False, None)):
+            with self.subTest(result=result), self.assertRaises(gitutil.GitError):
+                self.observe('worktree /main\0\0', result)
+
+
 class FakeGitStderrTests(unittest.TestCase):
     """is_repo classification and GitError diagnostics from fake git stderr (T63b)."""
 

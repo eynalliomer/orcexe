@@ -160,6 +160,24 @@ def main_worktree(path):
     return str(Path(first[len("worktree "):]).resolve())
 
 
+def worktrees(path):
+    """Main and linked checkout paths, preserving names from NUL porcelain."""
+    _, text = _git(path, "worktree", "list", "--porcelain", "-z", nul=True)
+    if not text.endswith('\0\0'):
+        raise GitError("Incomplete worktree list")
+    roots = []
+    for record in text.split("\0\0"):
+        if not record:
+            continue
+        first = record.split("\0", 1)[0]
+        if not first.startswith("worktree ") or not os.path.isabs(first[9:]):
+            raise GitError("Malformed worktree list")
+        roots.append(first[9:])
+    if not roots:
+        raise GitError("Missing worktree list")
+    return roots
+
+
 def head(path):
     result, text = _git(path, "rev-parse", "--verify", "HEAD", allow_failure=True)
     if result.returncode == 0:

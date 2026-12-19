@@ -11,6 +11,7 @@ import py_compile
 import importlib.util
 import hashlib
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -1180,6 +1181,65 @@ class GateTests(GitFixture):
                 file.unlink()
         shutil.rmtree(self.path.parent / 'node_modules', ignore_errors=True)
 
+
+
+class CheckoutInterpreterTests(unittest.TestCase):
+    def test_checkout_candidates_are_skipped_and_both_probe_modes_keep_their_argv(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw).resolve()
+            main, linked, outside = root / 'main', root / 'linked', root / 'outside'
+            for folder in (main, linked, outside):
+                folder.mkdir()
+            target = outside / 'python3.12'
+            target.write_text('unused')
+            target.chmod(0o755)
+            venv = main / '.venv/bin/python3.12'
+            venv.parent.mkdir(parents=True)
+            venv.symlink_to(target)
+            hop = root / 'python-hop'
+            hop.symlink_to(venv)
+            sibling = linked / 'python3.12'
+            sibling.write_text('unused')
+            sibling.chmod(0o755)
+            seen = []
+            def run(argv, **kwargs):
+                seen.append(argv)
+                kwargs['on_line']('3.12')
+                kwargs['on_line'](str(target))
+                return mock.Mock(status='exited', returncode=0, pipes_held=False)
+            with mock.patch.object(gl, '_PYTHON_LOCATIONS', (str(outside),)), \
+                    mock.patch.object(gl.isolation, 'run', side_effect=run):
+                for planted in (venv, hop, sibling):
+                    with self.subTest(planted=planted), \
+                            mock.patch.object(gl.shutil, 'which', return_value=str(planted)):
+                        seen.clear()
+                        result = gl.resolve_python('3.12', 'fixture', root, {}, 30,
+                                                   time.monotonic() + 30, checkouts=[main, linked])
+                        self.assertEqual(result['path'], str(target))
+                        self.assertEqual([argv[0] for argv in seen], [str(target)])
+                        self.assertEqual(seen[0][1:4], ['-I', '-S', '-c'])
+                        seen.clear()
+                        result = gl.resolve_python(None, 'PATH', root, {}, 30,
+                                                   time.monotonic() + 30, checkouts=[main, linked])
+                        self.assertIsNone(result['which'])
+                        self.assertEqual(seen, [])
+                with mock.patch.object(gl.shutil, 'which', return_value=str(venv)):
+                    seen.clear()
+                    result = gl.resolve_python('3.12', 'fixture', root, {}, 30, time.monotonic() + 30)
+                    self.assertEqual(result['path'], str(venv))
+                    self.assertEqual(seen[0][1:], ['-c', gl._PYTHON_PROBE])
+
+    def test_checkout_executable_reported_by_a_probe_is_not_selected(self):
+        def run(argv, **kwargs):
+            kwargs['on_line']('3.12')
+            kwargs['on_line']('/checkout/python3')
+            return mock.Mock(status='exited', returncode=0, pipes_held=False)
+        with mock.patch.object(gl, '_PYTHON_LOCATIONS', ()), \
+                mock.patch.object(gl.shutil, 'which', return_value='/outside/python3.12'), \
+                mock.patch.object(gl.isolation, 'run', side_effect=run):
+            result = gl.resolve_python('3.12', 'fixture', '/tmp', {}, 30,
+                                       time.monotonic() + 30, checkouts=['/checkout'])
+        self.assertIsNone(result['path'])
 
 
 class InterpreterTests(GitFixture):

@@ -280,7 +280,7 @@ class ReviewFiveTests(VerifyFixture):
         reads, files, refused = executor_tests._toolchain(
             [dict(id='own', argv=[str(self.main / 'probe.py')], timeout_s=None)],
             dict(PATH=os.defpath), None, 0, self.main)
-        self.assertEqual(refused, {'own': 'binary inside the repository'})
+        self.assertEqual(refused, {'own': 'binary inside a checkout'})
 
     def test_a_linked_commands_yaml_is_refused_without_naming_its_target_keys(self):
         outside = self.directory / 'outside.yaml'
