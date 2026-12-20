@@ -358,7 +358,7 @@ class ResultTests(ExecutorTestsFixture):
         (root / '.git').mkdir()
         with mock.patch.object(executor_tests, '_home_of', return_value=None):
             self.assertIn('project root with .git', executor_tests._home_entry_problem(root))
-            self.assertIn('project root with .git', executor_tests._home_entry_problem(root / 'src'))
+            self.assertIsNone(executor_tests._home_entry_problem(root / 'src'))
 
     def test_real_sandbox_blocks_writes_outside_the_copy_and_network(self):
         if isolation.backend() == 'none':
@@ -485,7 +485,8 @@ class InterpreterCheckoutTests(unittest.TestCase):
         outside.parent.mkdir()
         outside.write_text('unused')
         outside.chmod(0o755)
-        for reported in (self.main / 'src', self.linked):
+        for reported in (self.main / 'src', self.linked / 'src'):
+            reported.mkdir()
             for index in (0, 1, 2, 3, 4):
                 paths = ['/opt/python'] * 5
                 paths[index] = str(reported)
@@ -528,16 +529,47 @@ class InterpreterCheckoutTests(unittest.TestCase):
         paths.assert_not_called()
         self.assertEqual([Path(c.args[0][0]).name for c in run.call_args_list], ['true'])
 
-    def test_git_marker_in_any_ancestor_refuses_home_and_nonhome_entries(self):
+    def test_only_entry_markers_refuse_home_and_nonhome_entries(self):
         entry = self.main / 'src/deep'
         entry.mkdir(parents=True)
-        for directory in (self.main / '.git', self.main / 'src/.git'):
+        for directory in (self.main / '.git', self.main / 'src/.git', entry / '.git', entry / '.env'):
             directory.write_text('gitdir: elsewhere')
             for home in (None, str(self.root)):
                 with self.subTest(marker=directory, home=home), \
                         mock.patch.object(executor_tests, '_home_of', return_value=home):
-                    self.assertIn('project root with .git', executor_tests._home_entry_problem(entry))
+                    if directory.parent == entry:
+                        self.assertEqual(executor_tests._home_entry_problem(entry),
+                                         'project root with ' + directory.name + ': ' + str(entry))
+                    else:
+                        self.assertIsNone(executor_tests._home_entry_problem(entry))
             directory.unlink()
+
+    def test_reported_site_packages_below_unrelated_git_ancestor_are_granted(self):
+        prefix = self.root / 'toolchain'
+        binary = prefix / 'bin/python3'
+        binary.parent.mkdir(parents=True)
+        binary.write_text('must never run')
+        binary.chmod(0o755)
+        managed = self.root / 'managed'
+        site = managed / 'lib/python3.12/site-packages'
+        site.mkdir(parents=True)
+        (managed / '.git').mkdir()
+        paths = [str(prefix)] * 4 + [str(site)]
+        for home in (str(self.root), '/nonexistent-home'):
+            with self.subTest(home=home), mock.patch.object(isolation, 'homes', return_value=[home]):
+                (reads, _, refused), probe = self.toolchain(binary, paths)
+                self.assertEqual(refused, {})
+                self.assertIn(str(site), reads)
+                probe.assert_called_once_with(str(binary), dict(PATH=os.defpath), self.deadline)
+
+    def test_main_node_modules_grants_exactly_the_dependency_tree(self):
+        (self.main / '.git').mkdir()
+        modules = self.main / 'node_modules'
+        (modules / 'pkg').mkdir(parents=True)
+        with mock.patch.object(executor_tests, '_xcrun_cache', return_value=None):
+            reads, files, refused = executor_tests._toolchain(
+                [], dict(PATH=os.defpath), None, self.deadline, self.main, checkouts=self.checkouts)
+        self.assertEqual((reads, files, refused), ([os.path.realpath(modules)], [], {}))
 
     def test_isolated_path_probe_restores_outside_venv_site_packages_without_loading_them(self):
         import site
@@ -804,11 +836,12 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             python.symlink_to(sys.executable)
             (home / '.local' / 'lib').mkdir()
 
-            def toolchain(entries):
+            def toolchain(entries, checkouts=None):
                 with mock.patch.object(executor_tests, '_python_paths',
                                        return_value=[str(venv)] * 4 + [str(e) for e in entries]):
                     return executor_tests._toolchain([dict(id='py', argv=[str(python), '-m', 'pytest'], timeout_s=None)],
-                                                     dict(PATH=os.defpath), None, time.monotonic() + 30)
+                                                     dict(PATH=os.defpath), None, time.monotonic() + 30,
+                                                     checkouts=checkouts)
             reads, files, refused = toolchain([site])
             self.assertEqual(refused, {})
             self.assertIn(str(site.resolve()), reads)
@@ -827,8 +860,11 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
             _, _, refused = toolchain([project / 'src'])
             self.assertIn('project root with .env', refused['py'])
             (project / '.git').mkdir()
-            _, _, refused = toolchain([site])
-            self.assertIn('project root with .git', refused['py'])
+            # Reach the reported-path check with a binary outside the checkout.
+            python = home / '.local' / 'bin' / 'python3'
+            python.symlink_to(sys.executable)
+            _, _, refused = toolchain([site], checkouts=[str(project)])
+            self.assertIn('interpreter path inside a checkout', refused['py'])
 
     def test_node_modules_target_is_the_only_extra_read(self):
         (self.main / 'node_modules' / 'pkg').mkdir(parents=True)

@@ -377,9 +377,6 @@ def _home_entry_problem(path):
     never a bare home subdirectory (~/.local) and never a project root (.git or .env).
     """
     resolved = Path(path).resolve()
-    for ancestor in (resolved, *resolved.parents):
-        if os.path.lexists(ancestor / '.git'):
-            return 'project root with .git: ' + str(ancestor)
     home = _home_of(resolved)
     if home is None:
         return _project_root(resolved) if _allowed_read(resolved) else 'not an allowed read: ' + str(resolved)
@@ -616,9 +613,7 @@ def _toolchain(commands, env, interpreter, deadline, main=None, checkouts=None):
     modules = os.path.join(str(main), 'node_modules') if main is not None else None
     if modules and _real_directory(modules):
         # Exactly the dependency tree the copy links to; never a link's target (P2-3).
-        # This explicit dependency grant lives below main's .git by design; the
-        # interpreter-derived paths above must still reject every .git ancestor.
-        if (_allowed_read(main) and _allowed_read(modules) and _project_root(modules) is None):
+        if _home_entry_problem(modules) is None:
             reads.add(os.path.realpath(modules))
     cache = _xcrun_cache()
     if cache:
