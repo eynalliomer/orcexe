@@ -691,6 +691,19 @@ class InterpreterCheckoutTests(unittest.TestCase):
 class XcrunCacheTests(ExecutorTestsFixture):
     """macOS /usr/bin shims (git, clang) need their xcrun cache, or each call restarts xcodebuild."""
 
+    def setUp(self):
+        super().setUp()
+        cached = mock.patch.object(executor_tests, '_DARWIN_TEMP_DIR', None)
+        cached.start()
+        self.addCleanup(cached.stop)
+
+    def getconf(self, lines=(), result=None):
+        def run(argv, **kwargs):
+            for line in lines:
+                kwargs['on_line'](line)
+            return result or _result()
+        return mock.patch.object(proc, 'run', side_effect=run)
+
     def test_only_our_own_singly_linked_regular_cache_file_is_named(self):
         folder = self.directory / 'darwin-temp'
         folder.mkdir()
@@ -707,37 +720,111 @@ class XcrunCacheTests(ExecutorTestsFixture):
         with mock.patch.object(executor_tests, '_DARWIN_TEMP_ROOT', '/nonexistent-temp-root/'):
             # A TMPDIR moved outside the per-user temp root (a project's .tmp) is not where xcrun looks.
             self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
-        secret = self.home / 'secret'
-        secret.write_bytes(b'x')
+        target = self.home / 'target'
+        target.write_bytes(b'x')
         cache.unlink()
-        os.link(secret, cache)
+        os.link(target, cache)
         self.assertIsNone(executor_tests._xcrun_cache(str(folder)))   # a hard link to another name
         cache.unlink()
-        cache.symlink_to(secret)
+        cache.symlink_to(target)
         self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
         cache.unlink()
         cache.mkdir()
         self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
         cache.rmdir()
         cache.write_bytes(b'cache')
+        with mock.patch.object(os, 'getuid', return_value=cache.stat().st_uid + 1):
+            self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
         with mock.patch.object(executor_tests, '_foreign', return_value=True):
             self.assertIsNone(executor_tests._xcrun_cache(str(folder)))
 
     def test_the_toolchain_reads_the_cache_as_one_exact_file(self):
-        with mock.patch.object(executor_tests, '_xcrun_cache', return_value='/x/T/xcrun_db'):
-            reads, files, refused = executor_tests._toolchain([], dict(PATH=os.defpath), None, time.monotonic() + 30)
-        self.assertEqual((reads, files, refused), ([], ['/x/T/xcrun_db'], {}))
+        folder = self.directory / 'darwin-temp'
+        folder.mkdir()
+        cache = folder / 'xcrun_db'
+        cache.write_bytes(b'cache')
+        alias = self.directory / 'temp-alias'
+        alias.symlink_to(folder, target_is_directory=True)
+        reported = self.directory / 'reported-alias'
+        reported.symlink_to(folder, target_is_directory=True)
+        for command_dir in (str(folder), str(alias) + '/'):
+            with self.subTest(command_dir=command_dir), \
+                    mock.patch.object(sys, 'platform', 'darwin'), \
+                    mock.patch.object(executor_tests, '_DARWIN_TEMP_DIR', None), \
+                    mock.patch.object(executor_tests, '_DARWIN_TEMP_ROOT', str(self.directory) + '/'), \
+                    mock.patch.dict(os.environ, TMPDIR='/different/process/T/'), \
+                    self.getconf([str(reported)]) as run, \
+                    mock.patch.object(executor_tests, '_xcrun_cache', wraps=executor_tests._xcrun_cache) as checked:
+                actual = executor_tests._toolchain([], dict(TMPDIR=command_dir), None, time.monotonic() + 30)
+                self.assertEqual(actual, ([], [str(cache)], {}))
+                checked.assert_called_once_with(os.path.realpath(folder))
+                run.assert_called_once()
 
-    def test_the_cache_folder_is_the_session_temp_dir_on_macos_only(self):
-        with mock.patch.dict(os.environ, TMPDIR='/x/T/'):
-            with mock.patch.object(sys, 'platform', 'darwin'):
-                self.assertEqual(executor_tests._darwin_temp_dir(), '/x/T/')
-            with mock.patch.object(sys, 'platform', 'linux'):
+    def test_tmpdir_mismatch_missing_or_relative_grants_nothing(self):
+        folder = self.directory / 'darwin-temp'
+        other = self.directory / 'other-temp'
+        for directory in (folder, other):
+            directory.mkdir()
+            (directory / 'xcrun_db').write_bytes(b'cache')
+        for command_env in (dict(TMPDIR=str(other)), {}, dict(TMPDIR=''), dict(TMPDIR='relative/T')):
+            with self.subTest(env=command_env), mock.patch.object(sys, 'platform', 'darwin'), \
+                    mock.patch.object(executor_tests, '_DARWIN_TEMP_ROOT', str(self.directory) + '/'), \
+                    mock.patch.dict(os.environ, TMPDIR=str(folder)), \
+                    self.getconf([str(folder)]), mock.patch.object(executor_tests, '_xcrun_cache') as checked:
+                self.assertEqual(executor_tests._toolchain([], command_env, None, time.monotonic() + 30),
+                                 ([], [], {}))
+                checked.assert_not_called()
+
+    def test_getconf_answer_is_cached_and_independent_of_process_tmpdir(self):
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+                mock.patch.dict(os.environ, TMPDIR='/different/process/T/'), \
+                self.getconf(['/x/T/']) as run:
+            self.assertEqual(executor_tests._darwin_temp_dir(), '/x/T/')
+            self.assertEqual(executor_tests._darwin_temp_dir(), '/x/T/')
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args, (['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'],))
+        self.assertGreater(run.call_args.kwargs['timeout_s'], 0)
+        self.assertLessEqual(run.call_args.kwargs['timeout_s'], 5)
+        self.assertEqual(run.call_args.kwargs['cwd'], '/')
+        self.assertEqual(run.call_args.kwargs['env'], {})
+
+    def test_failed_or_invalid_getconf_is_cached_and_grants_nothing(self):
+        cases = [(['/x/T/'], _result(returncode=1)),
+                 (['/x/T/'], _result(status='timeout', returncode=None)),
+                 (['/x/T/'], _result(status='spawn_error', returncode=None)),
+                 (['/x/T/'], _result(truncated=1)),
+                 (['/x/T/'], _result(pipes_held=True)),
+                 ([], _result()), ([''], _result()), (['relative/T/'], _result()),
+                 (['/x/T/', '/other/T/'], _result()), (['/x/\0/T/'], _result())]
+        for lines, result in cases:
+            with self.subTest(lines=lines, status=result.status), \
+                    mock.patch.object(sys, 'platform', 'darwin'), \
+                    mock.patch.object(executor_tests, '_DARWIN_TEMP_DIR', None), \
+                    self.getconf(lines, result) as run, \
+                    mock.patch.object(executor_tests, '_xcrun_cache') as checked:
                 self.assertEqual(executor_tests._darwin_temp_dir(), '')
-                self.assertIsNone(executor_tests._xcrun_cache())
-        with mock.patch.dict(os.environ), mock.patch.object(sys, 'platform', 'darwin'):
-            os.environ.pop('TMPDIR', None)
-            self.assertIsNone(executor_tests._xcrun_cache())
+                self.assertEqual(executor_tests._toolchain([], dict(TMPDIR='/x/T/'), None,
+                                                         time.monotonic() + 30), ([], [], {}))
+                run.assert_called_once()
+                checked.assert_not_called()
+
+    def test_getconf_oserror_is_cached(self):
+        with mock.patch.object(sys, 'platform', 'darwin'), \
+                mock.patch.object(proc, 'run', side_effect=OSError('unavailable')) as run:
+            self.assertEqual(executor_tests._darwin_temp_dir(), '')
+            self.assertEqual(executor_tests._darwin_temp_dir(), '')
+            run.assert_called_once()
+
+    def test_non_darwin_never_calls_getconf_or_grants_the_cache(self):
+        with mock.patch.object(sys, 'platform', 'linux'), \
+                mock.patch.object(executor_tests, '_DARWIN_TEMP_DIR', '/x/T/'), \
+                self.getconf(['/x/T/']) as run, \
+                mock.patch.object(executor_tests, '_xcrun_cache') as checked:
+            self.assertEqual(executor_tests._darwin_temp_dir(), '')
+            self.assertEqual(executor_tests._toolchain([], dict(TMPDIR='/x/T/'), None,
+                                                     time.monotonic() + 30), ([], [], {}))
+            run.assert_not_called()
+            checked.assert_not_called()
 
     def test_the_sandboxed_command_can_read_the_cache_and_nothing_beside_it(self):
         _needs_sandbox(self)

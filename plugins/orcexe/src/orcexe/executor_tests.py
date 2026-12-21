@@ -62,7 +62,7 @@ import tempfile
 import threading
 import time
 
-from orcexe import gate_lite, gitutil, isolation, worktree
+from orcexe import gate_lite, gitutil, isolation, proc, worktree
 from orcexe.adapters.base import safe_write_bytes
 from orcexe.envfilter import child_env
 from orcexe.redact import redact_text
@@ -485,20 +485,31 @@ def _foreign(path):
     return any(owner not in mine for owner in owners)
 
 
-# confstr(_CS_DARWIN_USER_TEMP_DIR) always lies under it: /var/folders/<xx>/<hash>/T.
+# getconf DARWIN_USER_TEMP_DIR always lies under it: /var/folders/<xx>/<hash>/T.
 _DARWIN_TEMP_ROOT = '/private/var/folders/'
+_DARWIN_TEMP_DIR = None
 
 
 def _darwin_temp_dir():
-    """The folder xcrun keeps its cache in, or ''.
-
-    That is confstr(_CS_DARWIN_USER_TEMP_DIR), which macOS hands every login session as
-    TMPDIR. With TMPDIR overridden the cache is simply not found: each shim call is slower,
-    never wrong. Read from the environment, never from a foreign function call.
-    """
+    """The OS-reported xcrun cache folder, or ''; cache even failures per process."""
+    global _DARWIN_TEMP_DIR
     if sys.platform != 'darwin':
         return ''
-    return os.environ.get('TMPDIR', '')
+    if _DARWIN_TEMP_DIR is None:
+        _DARWIN_TEMP_DIR = ''
+        lines = []
+        try:
+            result = proc.run(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], cwd='/', env={},
+                              timeout_s=2, stall_s=None, on_line=lines.append,
+                              max_line_bytes=4096)
+        except OSError:
+            return ''
+        if (result.status == 'exited' and result.returncode == 0
+                and not result.truncated_lines and not result.pipes_held and len(lines) == 1):
+            folder = lines[0].strip()
+            if os.path.isabs(folder) and '\0' not in folder:
+                _DARWIN_TEMP_DIR = folder
+    return _DARWIN_TEMP_DIR
 
 
 def _xcrun_cache(folder=None):
@@ -527,6 +538,8 @@ def _xcrun_cache(folder=None):
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
             or _foreign(path)):
         return None
+    # This path grant still relies on no outside writer swapping the parent folder
+    # between this check and construction of the sandbox profile.
     return path
 
 
@@ -627,9 +640,14 @@ def _toolchain(commands, env, interpreter, deadline, main=None, checkouts=None):
         # Exactly the dependency tree the copy links to; never a link's target (P2-3).
         if _home_entry_problem(modules) is None:
             reads.add(os.path.realpath(modules))
-    cache = _xcrun_cache()
-    if cache:
-        files.add(cache)
+    folder = env.get('TMPDIR', '')
+    darwin_folder = _darwin_temp_dir()
+    if folder and os.path.isabs(folder) and darwin_folder:
+        real = os.path.realpath(folder)
+        if real == os.path.realpath(darwin_folder):
+            cache = _xcrun_cache(real)
+            if cache:
+                files.add(cache)
     return sorted(reads), sorted(files), refused
 
 
