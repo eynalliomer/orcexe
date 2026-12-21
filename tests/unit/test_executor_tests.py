@@ -17,8 +17,8 @@ from orcexe import executor_tests, gate_lite, gitutil, isolation, proc
 from orcexe.adapters import ClaudeCodeAdapter, RunRequest
 
 
-def _result(status='exited', returncode=0, truncated=0):
-    return proc.ProcResult(status, returncode, 0.01, 0, 0, truncated, '', False, None)
+def _result(status='exited', returncode=0, truncated=0, pipes_held=False):
+    return proc.ProcResult(status, returncode, 0.01, 0, 0, truncated, '', False, None, pipes_held)
 
 
 def _hide_enclosing_git(directory):
@@ -139,6 +139,53 @@ class ProtocolTests(ExecutorTestsFixture):
 
 
 class FixedConfigTests(ExecutorTestsFixture):
+    def test_unknown_command_entries_have_a_fixed_reason(self):
+        directory = self.main / '.orcexe'
+        directory.mkdir()
+        base = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        for entry in ('private_entry_xyz', 'python spare', 'id.extra', 'source_path',
+                      'yaml.version', 'yaml.commands', 'yaml.python', 'yaml.id',
+                      'yaml.argv', 'yaml.timeout_s'):
+            for contents in (f'version: 1\ncommands: []\n{entry}: 1\n',
+                             'version: 1\ncommands:\n  - id: tests\n    argv: [true]\n'
+                             f'    {entry}: 1\n'):
+                with self.subTest(entry=entry, contents=contents):
+                    (directory / 'commands.yaml').write_text(contents)
+                    config = executor_tests.gate_config(executor_tests.empty_config(), self.main,
+                                                        base, lambda commands: commands)
+                    self.assertEqual(config['error'], 'commands_invalid: unknown key')
+                    self.assertNotIn(entry, config['error'])
+                    self.assertEqual(config['commands'], [])
+
+    def test_known_command_errors_keep_their_reason(self):
+        for reason in ('version', 'commands', 'commands.id', 'commands.argv', 'commands.timeout_s',
+                       'commands.yaml', 'commands.yaml is a link',
+                       'commands.yaml.python (interpreter: expected "major.minor")'):
+            with self.subTest(reason=reason), mock.patch.object(
+                    gate_lite, 'detect_commands', side_effect=gate_lite._ConfigError(reason)):
+                config = executor_tests.gate_config(executor_tests.empty_config(), self.main,
+                                                    'base', lambda commands: commands)
+                self.assertEqual(config['error'], 'commands_invalid: ' + reason)
+
+    def test_malformed_commands_yaml_keeps_its_reason(self):
+        directory = self.main / '.orcexe'
+        directory.mkdir()
+        base = self.git_run(self.main, 'rev-parse', 'HEAD').strip()
+        for contents in ('version: [\n', '[]\n', 'plain scalar\n'):
+            with self.subTest(contents=contents):
+                (directory / 'commands.yaml').write_text(contents)
+                config = executor_tests.gate_config(executor_tests.empty_config(), self.main,
+                                                    base, lambda commands: commands)
+                self.assertEqual(config['error'], 'commands_invalid: commands.yaml')
+
+    def test_command_validation_keeps_its_source_path_reason(self):
+        with mock.patch.object(gate_lite, 'detect_commands', return_value=[]), \
+                mock.patch.object(gate_lite, '_commands',
+                                  side_effect=gate_lite._ConfigError('commands.source_path')):
+            config = executor_tests.gate_config(executor_tests.empty_config(), self.main,
+                                                'base', lambda commands: commands)
+        self.assertEqual(config['error'], 'commands_invalid: commands.source_path')
+
     def test_config_lives_outside_the_checkout_and_the_brief_grant(self):
         prepared = self.prepare()
         for writable in (self.work, self.run_dir / 'brief', self.run_dir):
@@ -269,6 +316,19 @@ class ResultTests(ExecutorTestsFixture):
             self.assertNotIn('timeout', text)
             self.assertNotIn('stalled', text)
             self.assertNotIn('x' * 50, text)
+
+    def test_output_limits_fail_even_with_exit_zero_and_keep_no_output(self):
+        for result in (_result(truncated=1), _result(pipes_held=True),
+                       _result(truncated=2, pipes_held=True)):
+            with self.subTest(result=result):
+                text, failed, results, seen = self.run_with(['discard-this-output'], result=result)
+                self.assertTrue(failed)
+                self.assertEqual(results, {'unittest': 'failed'})
+                self.assertNotIn('discard-this-output', text)
+                self.assertTrue(seen)
+                for _, _, _, on_line, on_stderr_line, _ in seen:
+                    self.assertIsNone(on_line)
+                    self.assertIsNone(on_stderr_line)
 
     def test_a_refusal_shows_its_category_never_a_path(self):
         reason = 'interpreter path bare home subdirectory: /Users/someone/SECRET-PATH-VALUE'

@@ -8,10 +8,10 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
-from unittest import mock
+from unittest import TestCase, mock
 
 from tests.unit.test_gitutil import GitFixture
-from orcexe import cli, executor_tests, exitcodes, isolation, verify
+from orcexe import cli, executor_tests, exitcodes, intake, isolation, verify
 
 
 PROBE = '''import os, socket, sys
@@ -83,13 +83,38 @@ class VerifyRefusalTests(VerifyFixture):
 
     def test_unsupported_cli_writes_no_record(self):
         self.commands(('ok', 'ok'))
-        with mock.patch.object(verify, 'PLATFORMS', ()), \
-                mock.patch.object(isolation, 'run', side_effect=AssertionError('ran')):
-            code, text = self.cli()
-        self.assertEqual(code, exitcodes.UNSUPPORTED)
-        self.assertIn('unsupported on this platform', text)
-        self.assertTrue((self.main / '.orcexe/intake/u1.json').exists())
-        self.assertFalse((self.main / '.orcexe/intake/verify.json').exists())
+        for extra in ((), ('--json',)):
+            with self.subTest(extra=extra), \
+                    mock.patch.object(verify, 'supported', return_value=False) as supported, \
+                    mock.patch.object(intake, 'run_intake') as scan, \
+                    mock.patch.object(verify, 'check_head') as check, \
+                    mock.patch.object(subprocess, 'Popen') as spawn, \
+                    mock.patch.object(isolation, 'run') as run:
+                code, text = self.cli(*extra)
+            supported.assert_called_once_with()
+            scan.assert_not_called()
+            check.assert_not_called()
+            spawn.assert_not_called()
+            run.assert_not_called()
+            self.assertEqual(code, exitcodes.UNSUPPORTED)
+            if extra:
+                document = json.loads(text)
+                self.assertEqual(list(document), ['verify'])
+                self.assertEqual(document['verify']['status'], 'unsupported')
+                self.assertEqual(document['verify']['checks'], [])
+            else:
+                self.assertIn('unsupported on this platform', text)
+            self.assertFalse((self.main / '.orcexe/intake/u1.json').exists())
+            self.assertFalse((self.main / '.orcexe/intake/verify.json').exists())
+
+    def test_check_head_uses_the_shared_platform_check_before_inspection(self):
+        with mock.patch.object(verify, 'supported', return_value=False) as supported, \
+                mock.patch.object(intake, 'repository_root') as root:
+            main, report = verify.check_head(self.main, platform='darwin')
+        supported.assert_called_once_with('darwin')
+        root.assert_not_called()
+        self.assertIsNone(main)
+        self.assertEqual(report['status'], 'unsupported')
 
     def test_invalid_commands_run_nothing(self):
         (self.main / '.orcexe').mkdir()
@@ -114,6 +139,28 @@ class VerifyRefusalTests(VerifyFixture):
         self.git_run(empty, 'init', '--quiet', '--template=')
         main, report = verify.check_head(empty, platform='darwin')
         self.assertEqual((report['status'], report['reason']), ('not_run', 'no_commit'))
+
+
+class VerifyTextTests(TestCase):
+    def test_supported_defaults_to_the_current_platform_and_accepts_an_override(self):
+        with mock.patch.object(verify.sys, 'platform', 'linux'):
+            self.assertFalse(verify.supported())
+            self.assertTrue(verify.supported('darwin'))
+        with mock.patch.object(verify.sys, 'platform', 'darwin'):
+            self.assertTrue(verify.supported())
+            self.assertFalse(verify.supported('win32'))
+
+    def test_every_report_string_is_printable(self):
+        report = verify._report(head='abc\x1b[2J', sandbox='seat\x00belt', status='failed',
+                                notes=['copy\n\tnote\x7f'], reason='bad\r\x85reason',
+                                checks=[dict(id='lint\x1b[2J', status='fa\u200biled')])
+        lines = verify.text(report)
+        self.assertTrue(all(line.isprintable() for line in lines), lines)
+        self.assertIn('abc?[2J', lines[0])
+        self.assertIn('seat?belt', lines[0])
+        self.assertIn('  copy: copy??note?', lines)
+        self.assertIn('  lint?[2J: fa?iled', lines)
+        self.assertIn('  not run: bad??reason', lines)
 
 
 class VerifySandboxTests(VerifyFixture):

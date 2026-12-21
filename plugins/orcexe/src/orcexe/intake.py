@@ -792,6 +792,13 @@ def run_intake(repo):
 
 
 def intake_command(args):
+    if getattr(args, 'verify', False):
+        from orcexe import verify
+        if not verify.supported():
+            result = verify.unsupported_report()
+            print(json.dumps(dict(verify=result), ensure_ascii=False, indent=2, sort_keys=True)
+                  if args.json else '\n'.join(verify.text(result)))
+            return verify.exit_code(result)
     try:
         report = run_intake(args.repo or Path.cwd())
     except (OSError, IntakeError, gitutil.GitError):
@@ -802,7 +809,6 @@ def intake_command(args):
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json
               else 'Wrote .orcexe/intake/u1.json')
         return 0
-    from orcexe import verify
     if not args.json:
         print('Wrote .orcexe/intake/u1.json')
         print('Running the gate\'s checks at HEAD in the sandbox; this can take as long as the test suite.',

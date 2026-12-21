@@ -148,7 +148,19 @@ def gate_config(config, main, base, select):
         config['error'] = 'commands_invalid: commands.yaml is a link'
         return config
     try:
-        selected = select(gate_lite._commands(gate_lite.detect_commands(main, base)))
+        try:
+            commands = gate_lite.detect_commands(main, base)
+        except gate_lite._ConfigError as error:
+            reason = str(error)
+            # Match complete diagnostics: an item named "yaml.id" also has the
+            # commands.yaml. prefix, but is still an unknown entry.
+            known = {'version', 'commands', 'commands.id', 'commands.argv',
+                     'commands.timeout_s', 'commands.yaml', 'commands.yaml is a link',
+                     'commands.yaml.python (interpreter: expected "major.minor")'}
+            if reason.startswith('commands.') and reason not in known:
+                raise gate_lite._ConfigError('unknown key') from None
+            raise
+        selected = select(gate_lite._commands(commands))
     except gate_lite._ConfigError as error:
         config['error'] = 'commands_invalid: ' + redact_text(str(error))[:100]
         return config
@@ -653,7 +665,8 @@ def _run_command(command, copy, env, interpreter, config, deadline, cancel, sand
     # No on_line callback: the output is read and discarded, never kept or returned.
     result = isolation.run(argv, cwd=str(copy), env=env, **sandbox, timeout_s=max(.001, limit),
                            stall_s=None, cancel_event=cancel, kill_grace_s=0.1, max_line_bytes=CAPTURE_BYTES)
-    return 'passed' if result.status == 'exited' and result.returncode == 0 else 'failed'
+    return ('passed' if result.status == 'exited' and result.returncode == 0
+            and not result.pipes_held and result.truncated_lines == 0 else 'failed')
 
 
 def _remove(path):

@@ -47,6 +47,16 @@ def _report(head=None, **fields):
     return report
 
 
+def supported(platform=None):
+    return (sys.platform if platform is None else platform) in PLATFORMS
+
+
+def unsupported_report():
+    return _report(status='unsupported',
+                   reason='macos_only: --verify needs the read-restricted Seatbelt sandbox; '
+                          'nothing was run')
+
+
 def _status(results):
     values = list(results.values())
     if values and all(value == 'passed' for value in values):
@@ -61,10 +71,8 @@ def check_head(repo, platform=None):
 
     On an unsupported platform nothing is inspected or run, and main is None (no record).
     """
-    if (platform or sys.platform) not in PLATFORMS:
-        return None, _report(status='unsupported',
-                       reason='macos_only: --verify needs the read-restricted Seatbelt sandbox; '
-                              'nothing was run')
+    if not supported(platform):
+        return None, unsupported_report()
     root = intake.repository_root(repo)
     main = Path(gitutil.main_worktree(root)).resolve()
     base = gitutil.head(root)
@@ -111,10 +119,14 @@ def exit_code(report):
     return {'passed': exitcodes.OK, 'unsupported': exitcodes.UNSUPPORTED}.get(report['status'], exitcodes.FAIL)
 
 
+def _printable(value):
+    return ''.join(character if character.isprintable() else '?' for character in value)
+
+
 def text(report):
     """Human summary; never command output (there is none to show)."""
     if report['status'] == 'unsupported':
-        return ['Verify: unsupported on this platform (macOS only); nothing was run.']
+        return [_printable('Verify: unsupported on this platform (macOS only); nothing was run.')]
     lines = ['Verify at HEAD {} ({}; no network, no home reads; command output is never kept):'.format(
         (report['head'] or 'none')[:12], report['sandbox'] or 'no sandbox')]
     lines.extend('  copy: ' + note for note in report['notes'])
@@ -124,4 +136,4 @@ def text(report):
     if report['status'] in ('failed', 'incomplete'):
         lines.append('The gate runs these same checks on every task: one that fails at HEAD fails there '
                      'too unless the task fixes it. Run it yourself to see why.')
-    return lines
+    return [_printable(line) for line in lines]

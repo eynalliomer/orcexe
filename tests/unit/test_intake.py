@@ -16,7 +16,7 @@ from unittest import TestCase, mock
 from tests.unit.test_gitutil import GitFixture
 from tests.security import capture_children
 from tests.security.test_no_pii_in_outputs import pii_canaries, PRIVATE_KEYS
-from orcexe import cli, intake, proc
+from orcexe import cli, intake, proc, verify
 
 
 class CleanTests(TestCase):
@@ -537,6 +537,23 @@ class IntakeTests(GitFixture):
             self.assertEqual(cli.main(['intake', '--repo', str(target), '--json']), 2)
         self.assertIn('error', json.loads(out.getvalue()))
         self.assertFalse((target / '.orcexe').exists())
+
+    def test_cli_verify_on_supported_platform_writes_both_reports(self):
+        self.python_fixture()
+        result = verify._report(status='passed', checks=[dict(id='tests', status='passed')])
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), redirect_stdout(out), \
+                mock.patch.object(verify, 'supported', return_value=True) as supported, \
+                mock.patch.object(verify, 'check_head', return_value=(self.main, result)) as check:
+            self.assertEqual(cli.main(['intake', '--repo', str(self.main), '--verify', '--json']), 0)
+        supported.assert_called_once_with()
+        check.assert_called_once_with(str(self.main))
+        document = json.loads(out.getvalue())
+        self.assertEqual(document['schema'], 'orcexe.intake.u1.v1')
+        self.assertEqual(document['verify'], result)
+        directory = self.main / '.orcexe/intake'
+        self.assertEqual(json.loads((directory / 'verify.json').read_text()), result)
+        self.assertEqual(json.loads((directory / 'u1.json').read_text())['schema'], document['schema'])
 
     def test_output_symlink_is_refused(self):
         self.python_fixture()
