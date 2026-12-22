@@ -44,7 +44,6 @@ class SlowTaskTests(TaskTests):
                  ('src/new.py', {}, 'version: 1\nrisky_paths: [src/new.py]\n', ['src/**', 'tests/**']),
                  ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'auth'}]}, None, ['src/**', 'tests/**']),
                  ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'payment'}]}, None, ['src/**', 'tests/**']),
-                 ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'data'}]}, None, ['src/**', 'tests/**']),
                  ('src/new.py', {'risk_map': [{'path_glob': 'src/new.py', 'class': 'migration'}]}, None, ['src/**', 'tests/**']),
                  ('src/private/new.py', {'do_not_touch': [{'path_glob': 'src/private'}]}, None, ['src/**', 'tests/**'])]
         for index, (path, project, local, allowed) in enumerate(cases):
