@@ -255,7 +255,8 @@ def _bwrap_restricted_argv(bwrap, checkout, temporary, reads, read_files=()):
 
     --unshare-all includes IPC, so System V and POSIX shared memory (/dev/shm is the
     private --dev) do not reach other calls. Observed root denials: Linux returns
-    EROFS (30) for removal and EEXIST (17) for a symlink swap; macOS returns EPERM (1).
+    EEXIST (17) for a symlink swap and, in the gate profile, EROFS (30) for removal;
+    macOS returns EPERM (1).
     """
     argv = [bwrap, '--die-with-parent', '--unshare-all', '--new-session']
     for path in LINUX_READS + tuple(sorted({str(Path(p).resolve()) for p in reads}
