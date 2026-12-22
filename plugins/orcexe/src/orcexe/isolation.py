@@ -33,7 +33,11 @@ class CwdChanged(ValueError):
 
 
 def identity(path):
-    """(st_dev, st_ino) of a directory, recorded by a caller before its first command there."""
+    """Record a directory's (st_dev, st_ino) before its caller's first command there.
+
+    This cannot detect replacement if the old directory is removed and its inode
+    is reused; keeping the old directory alive prevents that reuse.
+    """
     info = os.lstat(path)
     return info.st_dev, info.st_ino
 
@@ -250,8 +254,8 @@ def _bwrap_restricted_argv(bwrap, checkout, temporary, reads, read_files=()):
     """Linux counterpart: bind only system and derived prefixes, a private /proc and PID space.
 
     --unshare-all includes IPC, so System V and POSIX shared memory (/dev/shm is the
-    private --dev) do not reach other calls. Unverified: whether a bind-mounted checkout
-    root refuses removal (EBUSY) as expected.
+    private --dev) do not reach other calls. Observed root denials: Linux returns
+    EROFS (30) for removal and EEXIST (17) for a symlink swap; macOS returns EPERM (1).
     """
     argv = [bwrap, '--die-with-parent', '--unshare-all', '--new-session']
     for path in LINUX_READS + tuple(sorted({str(Path(p).resolve()) for p in reads}
@@ -267,7 +271,8 @@ def _bwrap_restricted_argv(bwrap, checkout, temporary, reads, read_files=()):
         if any(path.startswith(b.rstrip('/') + '/') for b in bound) and os.path.isfile(path):
             argv += ['--ro-bind', '/dev/null', path]
     argv += ['--bind', str(checkout), str(checkout), '--bind', str(temporary), str(temporary),
-             '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run', '--chdir', str(checkout), '--']
+             '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/run',
+             '--remount-ro', '/', '--chdir', str(checkout), '--']
     return argv
 
 

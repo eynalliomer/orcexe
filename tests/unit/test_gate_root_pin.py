@@ -6,6 +6,7 @@ then ran, with write access, wherever the link pointed. Canaries only live in th
 test's temporary directory.
 """
 
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -98,11 +99,13 @@ class RootPinTests(unittest.TestCase):
         self.assertTrue(self.checkout.is_dir())
         self.assertEqual(isolation.identity(self.checkout), self.before)
         self.assertFalse((self.target / 'written-by-b.txt').exists())
+        self.assertEqual((self.target / 'canary.txt').read_text(), 'TARGET-CANARY')
 
     def test_profile_pins_both_roots_narrowly(self):
         text = isolation.profile('/tmp/checkout', '/tmp/scratch')
         self.assertIn('(deny file-write-unlink file-write-create file-write-flags file-write-owner'
-                      ' (literal "/private/tmp/checkout") (literal "/private/tmp/scratch"))', text)
+                      ' (literal "' + os.path.realpath('/tmp/checkout') + '")'
+                      ' (literal "' + os.path.realpath('/tmp/scratch') + '"))', text)
         # Review 2026-12-13: devfs could be mounted over the root; mounts are denied.
         self.assertIn('(deny file-mount file-unmount)', text)
         self.assertNotIn('(deny file-write* (literal', text)
@@ -125,6 +128,13 @@ class RootPinTests(unittest.TestCase):
                 text = self.log('a-test')
                 self.assertNotIn(' OK', text.replace('COMPAT_OK', ''), text)
                 self.assertIn('DENIED', text)
+                denied = errno.EPERM if sys.platform == 'darwin' else errno.EROFS
+                operations = [(mode, denied)]
+                if mode == 'symlink':
+                    swap_denied = errno.EPERM if sys.platform == 'darwin' else errno.EEXIST
+                    operations = [('rmdir', denied), ('symlink', swap_denied)]
+                for operation, expected in operations:
+                    self.assertIn('{} DENIED {} '.format(operation, expected), text)
                 self.assert_root_pinned()
                 self.assertIn('CWD ' + str(self.checkout), self.log('b-test'))
                 self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['canary.txt'])
@@ -136,7 +146,8 @@ class RootPinTests(unittest.TestCase):
              gate_lite.Command('b-test', [sys.executable, '-c', WRITE_HERE])],
             self.checkout, self.logs, 60, time.monotonic() + 120, self.root, cwd_identity=self.before)
         self.assertEqual([o['exit_code'] for o in observations], [0, 0])
-        self.assertIn('symlink DENIED 1', self.log('a-test'))
+        denied = errno.EPERM if sys.platform == 'darwin' else errno.EEXIST
+        self.assertIn('symlink DENIED {} '.format(denied), self.log('a-test'))
         self.assert_root_pinned()
 
     def test_ordinary_root_operations_still_work(self):
@@ -174,7 +185,7 @@ class CwdChangedTests(unittest.TestCase):
         (self.root / 'file').write_text('x')
         self.refused(self.root / 'file')
         recorded = isolation.identity(self.real)
-        self.real.rmdir()
+        self.real.rename(self.root / 'original-real')
         self.real.mkdir()
         self.refused(self.real, cwd_identity=recorded)
 

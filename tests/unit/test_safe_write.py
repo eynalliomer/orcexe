@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -22,20 +23,23 @@ class DirectoryFlagsTests(unittest.TestCase):
                              0x20000000 | os.O_DIRECTORY | os.O_NOFOLLOW)
 
     def test_darwin_uses_fallback_without_search_attribute(self):
+        flags = SimpleNamespace(O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY,
+                                O_NOFOLLOW=os.O_NOFOLLOW)
         with mock.patch.object(base.sys, "platform", "darwin"), \
-                mock.patch.object(base.os, "O_SEARCH", 0, create=True):
-            del base.os.O_SEARCH
+                mock.patch.object(base, "os", flags):
             self.assertEqual(base._dir_open_flags(),
                              0x40100000 | os.O_DIRECTORY | os.O_NOFOLLOW)
 
     def test_other_platforms_keep_readonly_flags(self):
         for platform in ("linux", "freebsd", "win32"):
             for search_available in (True, False):
+                flags = SimpleNamespace(O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY,
+                                        O_NOFOLLOW=os.O_NOFOLLOW)
+                if search_available:
+                    flags.O_SEARCH = 0x20000000
                 with self.subTest(platform=platform, search_available=search_available), \
                         mock.patch.object(base.sys, "platform", platform), \
-                        mock.patch.object(base.os, "O_SEARCH", 0x20000000, create=True):
-                    if not search_available:
-                        del base.os.O_SEARCH
+                        mock.patch.object(base, "os", flags):
                     self.assertEqual(base._dir_open_flags(),
                                      os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 

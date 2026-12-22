@@ -1,5 +1,7 @@
 """Decision 038: the Claude executor's single zero-argument test tool (executor_tests)."""
 
+import base64
+import errno
 import hashlib
 import io
 import json
@@ -883,11 +885,24 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
         import pwd
         real_home = pwd.getpwuid(os.getuid()).pw_dir
         with mock.patch.dict(os.environ, HOME=str(fake_home)):
-            # Home is not a read prefix: its canary and the real home's listing are denied.
+            # The canary is never readable. bwrap may expose home ancestors of binds.
             text = self.sandboxed(self.READ, reads, str(fake_home / 'canary.txt'), real_home)
             self.assertIn('READ_BLOCKED ' + str(fake_home / 'canary.txt'), text)
-            self.assertIn('READ_BLOCKED ' + real_home, text)
-            self.assertNotIn('READ_OK', text)
+            self.assertNotIn('READ_OK ' + str(fake_home / 'canary.txt'), text)
+            listing_prefix = 'READ_OK ' + real_home + ' '
+            listings = [line[len(listing_prefix):] for line in text.splitlines()
+                        if line.startswith(listing_prefix)]
+            if isolation.backend() == 'bwrap' and listings:
+                self.assertEqual(len(listings), 1)
+                home_path = Path(real_home).resolve()
+                bound = [self.directory / 'copy-t' / 'checkout', *reads, *self.read_files]
+                allowed = {Path(path).relative_to(home_path).parts[0] for path in bound
+                           if home_path in Path(path).parents}
+                entries = base64.b64decode(listings[0], validate=True).decode().splitlines()
+                self.assertLessEqual(set(entries), allowed)
+            else:
+                self.assertIn('READ_BLOCKED ' + real_home, text)
+                self.assertFalse(listings)
             # Even when a derived prefix covers the home, credential locations stay denied.
             text = self.sandboxed(self.READ, reads + [str(fake_home)], str(fake_home / 'tools' / 'tool.txt'),
                                   str(fake_home / '.codex' / 'auth.json'), str(fake_home / '.gitconfig'))
@@ -953,6 +968,21 @@ class RestrictedSandboxTests(ExecutorTestsFixture):
         with mock.patch.object(isolation, 'homes', return_value=[str(home)]):
             plain = isolation._bwrap_restricted_argv('/usr/bin/bwrap', '/c', '/t', [])
         self.assertNotIn(str(home), ' '.join(plain))
+
+    def test_bwrap_restricted_root_is_remounted_readonly_after_all_mounts(self):
+        (self.home / '.ssh').mkdir()
+        (self.home / '.npmrc').write_text('x')
+        with mock.patch.object(isolation, 'homes', return_value=[str(self.home)]):
+            argv = isolation._bwrap_restricted_argv('/usr/bin/bwrap', '/c', '/t',
+                                                   [str(self.home)], ['/extra/file'])
+        self.assertIn('--remount-ro', argv)
+        remount = argv.index('--remount-ro')
+        self.assertEqual(argv[remount:], ['--remount-ro', '/', '--chdir', '/c', '--'])
+        for option in ('--ro-bind-try', '--ro-bind', '--bind', '--tmpfs', '--dev', '--proc'):
+            positions = [index for index, argument in enumerate(argv) if argument == option]
+            self.assertTrue(positions, option)
+            for position in positions:
+                self.assertLess(position, remount, option)
 
     def test_home_rooted_toolchain_is_narrowed(self):
         home = self.home
@@ -1140,6 +1170,7 @@ class RootSwapTests(ExecutorTestsFixture):
 
     def assert_target_untouched(self):
         self.assertEqual(sorted(p.name for p in self.target.iterdir()), ['canary.txt'])
+        self.assertEqual((self.target / 'canary.txt').read_text(), 'SWAP-TARGET-CANARY')
 
     def test_isolation_refuses_a_link_or_a_replaced_directory(self):
         real = self.directory / 'real-cwd'
@@ -1150,7 +1181,7 @@ class RootSwapTests(ExecutorTestsFixture):
             with self.assertRaises(isolation.CwdChanged):
                 isolation.run(['x'], cwd=str(link), env={})
             identity = isolation.identity(real)
-            real.rmdir()
+            real.rename(self.directory / 'original-cwd')
             real.mkdir()
             with self.assertRaises(isolation.CwdChanged):
                 isolation.run(['x'], cwd=str(real), env={}, cwd_identity=identity)
@@ -1162,21 +1193,27 @@ class RootSwapTests(ExecutorTestsFixture):
         for text in (isolation.profile('/tmp/c', '/tmp/s'),
                      isolation.restricted_profile('/tmp/c', '/tmp/s', [])):
             self.assertIn('(deny file-write-unlink file-write-create file-write-flags file-write-owner'
-                          ' (literal "/private/tmp/c") (literal "/private/tmp/s"))', text)
+                          ' (literal "' + os.path.realpath('/tmp/c') + '")'
+                          ' (literal "' + os.path.realpath('/tmp/s') + '"))', text)
             self.assertIn('(deny file-mount file-unmount)', text)
 
     def test_gate_project_commands_cannot_swap_the_checkout(self):
         _needs_sandbox(self)
         checkout = self.directory / 'gate-root' / 'checkout'
         checkout.mkdir(parents=True)
+        recorded = isolation.identity(checkout)
         logs = self.directory / 'gate-logs'
         logs.mkdir()
         commands = [gate_lite.Command('a-test', [sys.executable, '-c', SWAP, str(self.target)]),
                     gate_lite.Command('b-test', [sys.executable, '-c', WRITE_HERE])]
         gate_lite._project(commands, checkout, logs, 60, time.monotonic() + 120)
-        self.assertIn('SWAP_DENIED 1', (logs / 'a-test.log').read_text())
-        self.assertIn('RMDIR_DENIED 1', (logs / 'a-test.log').read_text())
+        observations = (logs / 'a-test.log').read_text().splitlines()
+        swap_denied = errno.EPERM if sys.platform == 'darwin' else errno.EEXIST
+        rmdir_denied = errno.EPERM if sys.platform == 'darwin' else errno.EROFS
+        self.assertIn('SWAP_DENIED {}'.format(swap_denied), observations)
+        self.assertIn('RMDIR_DENIED {}'.format(rmdir_denied), observations)
         self.assertFalse(checkout.is_symlink())
+        self.assertEqual(isolation.identity(checkout), recorded)
         self.assertIn('CWD ' + str(checkout), (logs / 'b-test.log').read_text())
         self.assert_target_untouched()
 
@@ -1185,12 +1222,13 @@ class RootSwapTests(ExecutorTestsFixture):
         prepared = self.prepare()
         config = self.config(prepared)
         # Exit status carries the observation: the tool returns nothing else.
+        swap_denied = errno.EPERM if sys.platform == 'darwin' else errno.EEXIST
         denied = ('import os, shutil, sys\n'
                   'c = os.getcwd()\n'
                   'shutil.rmtree(c, ignore_errors=True)\n'
                   'try:\n    os.symlink(sys.argv[1], c)\nexcept OSError as error:\n'
-                  '    sys.exit(0 if error.errno == 1 else 3)\n'
-                  'sys.exit(4)\n')
+                  '    sys.exit(0 if error.errno == {} else 3)\n'
+                  'sys.exit(4)\n').format(swap_denied)
         here = 'import os, sys; open("written-by-b.txt", "w").write("x"); sys.exit(0 if os.getcwd().endswith("/checkout") else 5)'
         config['commands'] = [dict(id='a-test', argv=['python3', '-c', denied, str(self.target)], timeout_s=None),
                               dict(id='b-test', argv=['python3', '-c', here], timeout_s=None)]
