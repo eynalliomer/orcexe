@@ -188,6 +188,9 @@ def _feedback(attempt, checks, *, tool=None):
     failed = next((c for c in checks if c['status'] in ('fail', 'not_seen')), None)
     if failed is not None and failed['id'] == 'project_checks':
         feedback['failed_check'] = dict(id=failed['id'], detail=failed['detail'])
+        failures = task_gate.failed_test_lines(failed.get('failed_tests', ()))
+        if failures:
+            feedback['failed_tests'] = failures
         # Decision 038: a Claude executor has no Bash; its only way to run the
         # gate's tests is orcexe's run_tests tool. Other families keep their wording.
         run = ('run the checks with the run_tests tool' if tool == 'claude-code'

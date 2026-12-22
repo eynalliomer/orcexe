@@ -122,6 +122,8 @@ class Tests(unittest.TestCase):
         self.assertEqual((record['tests'], record['failures'], record['errors'], record['skips']),
                          (3, 1, 1, 1))
         self.assertEqual(len(record['tracebacks']), 2)
+        self.assertEqual(record['failed_tests'], ['outcomes.Tests.test_fail'])
+        self.assertEqual(record['error_tests'], ['outcomes.Tests.test_error'])
         self.assertEqual(record['skipped'], [['outcomes.Tests.test_skip', 'expected skip']])
         self.assertEqual(json.loads(json.dumps(record))['skipped'], record['skipped'])
         self.assertIn('expected failure', record['output'])
@@ -158,6 +160,45 @@ class Tests(unittest.TestCase):
                     else:
                         self.assertNotIn(reason, summary)
                         self.assertNotIn('{}.Tests.{}'.format(name, method), summary)
+
+    def test_failing_names_are_last_before_totals_even_after_large_output(self):
+        self.module('test_summary_outcomes', '''import unittest
+class Tests(unittest.TestCase):
+    def test_fail(self): self.fail('expected failure')
+    def test_error(self): raise RuntimeError('expected error')
+    def test_noise(self): print('noise' * 4000)
+''')
+        cache = self.directory / 'durations.json'
+        args = ['-j', '1', '-s', str(self.directory), '-t', str(self.directory),
+                '-p', 'test_summary_outcomes.py']
+        with mock.patch.object(runner, 'CACHE', cache), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(args), 1)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(lines[-3:-1], [
+            'FAIL: test_summary_outcomes.Tests.test_fail',
+            'ERROR: test_summary_outcomes.Tests.test_error'])
+        self.assertTrue(lines[-1].startswith('Ran 3 tests in 1 modules'))
+        self.assertLess(lines.index('10 slowest modules:'), len(lines) - 3)
+        tail = output.getvalue().encode('utf-8')[-4096:].decode('utf-8', errors='ignore')
+        self.assertIn('\n'.join(lines[-3:]), tail)
+
+    def test_failing_name_summary_is_bounded_to_fit_log_tail(self):
+        names = ['sample.Tests.test_{}_'.format(i) + '界' * 300 for i in range(30)]
+        record = dict(module='sample', tests=60, failures=30, errors=30, skips=0,
+                      duration=1, successful=False, issue=None, output='noise\n' * 5000,
+                      tracebacks=[], failed_tests=names, error_tests=names)
+        loader = mock.Mock(modules={'sample'}, errors=[])
+        with mock.patch.object(runner, 'CACHE', self.directory / 'durations.json'), \
+                mock.patch.object(runner, 'Discovery', return_value=loader), \
+                mock.patch.object(runner, 'run_module', return_value=record), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(['-j', '1']), 1)
+        summary = output.getvalue().split('10 slowest modules:\n', 1)[1].splitlines()[1:]
+        self.assertEqual(len(summary[:-1]), 20)
+        self.assertTrue(all(line.startswith(('FAIL: ', 'ERROR: ')) and line.isprintable()
+                            and len(line) <= 200 for line in summary[:-1]))
+        self.assertTrue(summary[-1].startswith('Ran 60 tests'))
+        self.assertLessEqual(len(('\n'.join(summary) + '\n').encode('utf-8')), 4096)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX process groups')
     def test_stopping_the_runner_stops_running_workers(self):
@@ -336,6 +377,8 @@ class Tests(unittest.TestCase):
             self.assertIn(name + ': tests=0', summary)
         self.assertIn('worker exception', summary)
         self.assertIn('failed modules=3', summary)
+        self.assertEqual(summary.splitlines()[-4:-1], [
+            'ERROR: crashed', 'ERROR: exception', 'ERROR: timed_out'])
 
     def test_discovery_pattern_and_import_error_exit_status(self):
         self.module('test_good', 'import unittest\nclass Tests(unittest.TestCase):\n'

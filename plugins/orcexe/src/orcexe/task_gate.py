@@ -7,6 +7,7 @@ staged and working changes before checking the frozen allow list.
 
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import tempfile
 import time
@@ -64,6 +65,17 @@ class _NonCode(Exception):
     """No project checks exist to run in a non-code repository."""
 
 
+def failed_test_lines(lines):
+    """Bound printable unittest/pytest result lines for untrusted feedback."""
+    found = []
+    for line in lines:
+        if re.match(r'^(?:FAIL:|ERROR:|FAILED(?:\s|$)|ERROR(?:\s|$))', line):
+            found.append(''.join(character for character in line if character.isprintable())[:200])
+            if len(found) == 20:
+                break
+    return found
+
+
 @isolation.guarded
 def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
                   commands, observed, command_timeout_s=600, total_timeout_s=1800, retry=False):
@@ -84,11 +96,13 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
     deadline = time.monotonic() + total_timeout_s
     cache_dir = None
 
-    def check(identifier, passed, detail, *, timeout=False):
+    def check(identifier, passed, detail, *, timeout=False, failed_tests=()):
         result['checks'].append(dict(id=identifier, status='pass' if passed else 'fail',
                                      detail=redact_text(detail)[:300]))
         if not passed and timeout:
             result['checks'][-1]['timeout'] = True
+        if not passed and failed_tests:
+            result['checks'][-1]['failed_tests'] = failed_tests
         if not passed:
             raise ValueError(identifier)
 
@@ -128,7 +142,10 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
                   or lines[i].startswith(('<<<<<<<', '>>>>>>>'))
                   or lines[i].rstrip('\r\n') == '=======' for i in added),
                   'whitespace_or_conflict_markers')
-            check('secrets', gate_lite._secret_line(after, added) is None, 'secret_suspected')
+            line = gate_lite._secret_line(after, added)
+            check('secrets', line is None,
+                  'secret_suspected' if line is None else
+                  '{}:{} secret_suspected: [REDACTED:assignment]:{}'.format(file['path'], line, line))
             old_tests, old_skips = gate_lite._counts(file['old_path'] or file['path'], before)
             new_tests, new_skips = gate_lite._counts(file['path'], after)
             check('test_floor', new_tests >= old_tests and new_skips <= old_skips,
@@ -155,7 +172,12 @@ def standard_gate(*, repo_path, worktree, run_result, run_dir, controls_before,
             status, detail = 'fail', 'invalid ' + str(error)
         except _NonCode:
             status, detail = 'pass', 'non_code_repository'
-        check('project_checks', status == 'pass', detail, timeout=status == 'fail' and bool(timeouts))
+        failures = failed_test_lines(
+            line for command in selected
+            for line in (gate_lite.project_log(directory / 'gate', command.id) or '').splitlines()
+        ) if status != 'pass' else []
+        check('project_checks', status == 'pass', detail, timeout=status == 'fail' and bool(timeouts),
+              failed_tests=failures)
         result['verdict'] = 'passed'
     except ValueError:
         if not result['checks'] or result['checks'][-1]['status'] == 'pass':

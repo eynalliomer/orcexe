@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import unittest
 from types import SimpleNamespace
 import warnings
 from unittest import mock
@@ -22,6 +23,48 @@ from orcexe.adapters.codex import CodexAdapter
 APP = 'def app():\n    return 1\n'
 TEST = ('import unittest\nfrom src.app import app\nclass AppTest(unittest.TestCase):\n'
         '    def test_app(self):\n        self.assertEqual(app(), 1)\n')
+
+
+class FeedbackTests(unittest.TestCase):
+    def test_project_failure_copies_only_bounded_printable_result_lines(self):
+        lines = ["noise", "FAILEDNESS ignored", "ERRORS ignored", "FAILED-not-result", "ERROR-not-result",
+                 "FAIL: sample.test_one\x00\t" + "x" * 300,
+                 "ERROR: sample.test_two", "FAILED tests/test_x.py::test_three",
+                 "ERROR tests/test_x.py::test_four"]
+        lines += ["FAIL: sample.test_{}".format(i) for i in range(25)]
+        checks = [dict(id="project_checks", status="fail", detail="unit: failed",
+                       failed_tests=lines)]
+        feedback = task._feedback(1, checks)
+        self.assertEqual(len(feedback["failed_tests"]), 20)
+        self.assertEqual(feedback["failed_tests"][:4], [
+            ("FAIL: sample.test_one" + "x" * 300)[:200], "ERROR: sample.test_two",
+            "FAILED tests/test_x.py::test_three", "ERROR tests/test_x.py::test_four"])
+        self.assertTrue(all(len(line) <= 200 and line.isprintable()
+                            for line in feedback["failed_tests"]))
+        self.assertEqual(checks[0]["failed_tests"], lines)
+
+    def test_names_are_absent_without_matches_or_for_other_failed_checks(self):
+        for identifier, status, lines in (("project_checks", "fail", []),
+                                           ("project_checks", "fail", ["noise"]),
+                                           ("project_checks", "pass", ["FAIL: sample.test"]),
+                                           ("secrets", "fail", ["FAIL: sample.test"])):
+            with self.subTest(identifier=identifier, status=status, lines=lines):
+                feedback = task._feedback(1, [dict(id=identifier, status=status,
+                                                  detail="failed", failed_tests=lines)])
+                self.assertNotIn("failed_tests", feedback)
+
+    def test_failure_names_stay_inside_existing_untrusted_feedback_block(self):
+        lines = ["FAIL: sample.test_```_injection"]
+        feedback = task._feedback(1, [dict(id="project_checks", status="fail",
+                                         detail="unit: failed", failed_tests=lines)])
+        parts = task.brief_parts({"goal": "repair"}, "notes", feedback)
+        brief = task.build_brief({"goal": "repair"}, "notes", feedback)
+        self.assertEqual(feedback["failed_tests"], lines)
+        self.assertIn('"failed_tests":', parts["feedback"])
+        self.assertIn("````json\n", parts["feedback"])
+        outside = brief.replace(parts["feedback"], "", 1)
+        self.assertNotIn("failed_tests", outside)
+        self.assertNotIn(lines[0], outside)
 
 
 def write_approved(main, value, held=(), anchor=True):

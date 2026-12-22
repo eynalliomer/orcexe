@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 import json
 import math
 import os
@@ -75,6 +76,8 @@ def worker(module, result_path, top):
                   skipped=[[test.id(), str(reason)] for test, reason in result.skipped],
                   duration=time.monotonic() - started,
                   successful=result.wasSuccessful(),
+                  failed_tests=[test.id() for test, _ in result.failures],
+                  error_tests=[test.id() for test, _ in result.errors],
                   tracebacks=[(test.id(), trace) for test, trace in
                               result.failures + result.errors])
     Path(result_path).write_text(json.dumps(record), encoding='utf-8')
@@ -188,6 +191,16 @@ def _run_module(module, top, timeout, temporary, started):
     return record
 
 
+def _failure_lines(records):
+    for record in records:
+        for label, names in (('FAIL', record.get('failed_tests', ())),
+                             ('ERROR', record.get('error_tests', ()))):
+            for name in names:
+                yield label + ': ' + name
+        if record['issue']:
+            yield 'ERROR: ' + record['module']
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 1)
@@ -267,6 +280,10 @@ def main(argv=None):
     print('10 slowest modules:')
     for record in sorted(records, key=lambda item: (-item['duration'], item['module']))[:10]:
         print('  {duration:.2f}s {module}'.format(**record))
+    # Reserve room for totals in the gate's 4096-byte tail, including UTF-8 IDs.
+    for line in islice(_failure_lines(records), 20):
+        printable = ''.join(character for character in line if character.isprintable())
+        print(printable.encode('utf-8')[:160].decode('utf-8', errors='ignore'))
     failed = sum(not r['successful'] or bool(r['issue']) for r in records)
     print('Ran {} tests in {} modules in {:.2f}s; failures={} errors={} skips={}; '
           'failed modules={}'.format(
