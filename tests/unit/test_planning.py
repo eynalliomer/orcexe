@@ -345,6 +345,82 @@ class PlanCLI(GitFixture):
         return {name: (self.state / name).read_bytes() if (self.state / name).exists() else None
                 for name in ('plan.json', 'plan.md', 'decisions.jsonl', 'project-map.json', 'form.json')}
 
+    def test_goal_over_cleaned_cap_refused_before_questions_or_manager(self):
+        cases = [('界' * (mapping.TEXT_CAP + 1), mapping.TEXT_CAP + 1),
+                 (' ' * (mapping.TEXT_CAP + 1) + 'fix x', mapping.TEXT_CAP + 6),
+                 ('\u3000' * (mapping.TEXT_CAP + 1) + 'fix x', mapping.TEXT_CAP + 6),
+                 ('\u00a0' * (mapping.TEXT_CAP + 1) + 'fix x', mapping.TEXT_CAP + 6),
+                 (' ' * (mapping.TEXT_CAP + 1), mapping.TEXT_CAP + 1),
+                 ('Fixture ' + '界' * (mapping.TEXT_CAP - 10),
+                  len('[REDACTED:pii] ') + mapping.TEXT_CAP - 10),
+                 ('\u200b' * 20 + '界' * (mapping.TEXT_CAP + 2), mapping.TEXT_CAP + 2)]
+        for goal, length in cases:
+            with self.subTest(length=length), \
+                    mock.patch.object(questions, 'select', wraps=questions.select) as select, \
+                    mock.patch.object(route, 'gather_access') as access, \
+                    mock.patch.object(mapping, 'manager_run') as run:
+                before = self.snapshot()
+                result = self.invoke('--goal', goal)
+                self.assertEqual(result, (exitcodes.USAGE, '',
+                                         'not_seen: questions_invalid\n'
+                                         'goal_too_long: {} characters (limit {})\n'.format(
+                                             length, mapping.TEXT_CAP)))
+                select.assert_not_called()
+                access.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(self.model_calls(), [])
+                self.assertFalse((self.state / 'form.json').exists())
+                self.assertFalse((self.state / 'plan.json').exists())
+                self.assertEqual(self.snapshot(), before)
+
+    def test_goal_exactly_cleaned_cap_reaches_manager_without_truncation(self):
+        prefix = 'Fix 1 typo in README.md '
+        plain = prefix + '界' * (mapping.TEXT_CAP - len(prefix))
+        cleaned = '[REDACTED:pii] ' + prefix
+        cleaned += '界' * (mapping.TEXT_CAP - len(cleaned))
+        cases = [(plain, plain),
+                 ('\u200b' * 20 + 'Fixture ' + cleaned[len('[REDACTED:pii] '):], cleaned)]
+        for count, (goal, expected) in enumerate(cases, 1):
+            with self.subTest(count=count):
+                code, out, err = self.invoke('--goal', goal)
+                self.assertEqual((code, err), (exitcodes.OK, ''), out)
+                result = json.loads(out)
+                self.assertEqual(result['status'], 'proposed')
+                self.assertEqual(len(result['goal']), mapping.TEXT_CAP)
+                self.assertEqual(result['goal'], expected)
+                self.assertEqual(fsio.read_json(self.state / 'plan.json')['goal'], expected)
+                self.assertEqual(len(self.model_calls()), count)
+                briefs = [(path / 'brief-source.md').read_text()
+                          for path in (self.home / 'state/runs').iterdir()]
+                self.assertTrue(any(expected in brief for brief in briefs))
+
+    def test_goal_at_cleaned_cap_is_complete_in_pending_question(self):
+        expected = '[REDACTED:pii] ' + '界' * (mapping.TEXT_CAP - len('[REDACTED:pii] '))
+        goal = '\u200b' * 20 + 'Fixture ' + expected[len('[REDACTED:pii] '):]
+        with mock.patch.object(route, 'gather_access') as access, \
+                mock.patch.object(mapping, 'manager_run') as run:
+            self.assertEqual(self.invoke('--goal', goal),
+                             (exitcodes.USAGE, '', 'not_seen: questions_pending\n'))
+        access.assert_not_called()
+        run.assert_not_called()
+        form = fsio.read_json(self.state / 'form.json')
+        self.assertEqual(form['goal'], expected)
+        self.assertEqual([item['text'] for item in form['questions']],
+                         ['What is the completion criterion for: ' + expected + '?'])
+        self.assertFalse((self.state / 'plan.json').exists())
+
+    def test_empty_cleaned_goal_still_refused_before_questions_or_manager(self):
+        for goal in ('', ' ', '\u200b' * 20, '\u3000' * mapping.TEXT_CAP):
+            with self.subTest(goal=repr(goal[:20])), \
+                    mock.patch.object(questions, 'select') as select, \
+                    mock.patch.object(mapping, 'manager_run') as run:
+                before = self.snapshot()
+                self.assertEqual(self.invoke('--goal', goal),
+                                 (exitcodes.USAGE, '', 'not_seen: questions_invalid\n'))
+                select.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(self.snapshot(), before)
+
     def test_prose_preamble_around_one_json_fence_plans_and_brief_forbids_prose(self):
         self.final.write_text("I've read the brief; here is the plan.\n\n```json\n" +
                               json.dumps(manager(), indent=2) + '\n```\nThat is all.\n')

@@ -959,6 +959,17 @@ def _decision(directory, repo, head, args):
         planrun._release(lock_path, lock_info)
 
 
+def _plan_cleaner(resolver):
+    """Match mapping.cleaner, preserving full goals and completion questions."""
+    _, raw = resolver.git('log', '--all', '--format=%an%x00%ae%x00%cn%x00%ce', '-z', resolver.head)
+    identities = sorted({v.decode('utf-8', 'replace').strip() for v in raw.split(b'\0') if v.strip()},
+                        key=lambda s: -len(s))
+
+    def clean(text):
+        return history._clean(intake.prose(text), identities)
+    return clean
+
+
 def _plan_command(args):
     failure, step = 'internal_error', 'context'
     try:
@@ -981,7 +992,7 @@ def _plan_command(args):
                 raise ValueError('map_missing')
             if project.get('intake_sha') != head:
                 raise ValueError('map_stale')
-            if project.get('schema') != 'orcexe.project_map.v1' or not args.goal.strip():
+            if project.get('schema') != 'orcexe.project_map.v1':
                 raise ValueError('questions_invalid')
             failure, step = 'internal_error', 'observe'
             _, tree = intake._git(repo, 'ls-tree', '-r', '-z', head, deadline=time.monotonic() + 5)
@@ -989,8 +1000,15 @@ def _plan_command(args):
                 raise ValueError('gitlink_tree')
             u1, quality, docs = intake.scan(repo)[1], slop.scan(repo)[1], history.scan(repo)[1]
             resolver = mapping.Evidence(repo, head, u1, quality, docs['u2'], docs['u3'])
-            clean = mapping.cleaner(resolver)
-            if not clean(args.goal).strip():
+            clean = _plan_cleaner(resolver)
+            cleaned_goal = clean(args.goal)
+            goal_length = len(cleaned_goal)
+            if goal_length > mapping.TEXT_CAP:
+                print('not_seen: questions_invalid', file=sys.stderr)
+                print('goal_too_long: {} characters (limit {})'.format(goal_length, mapping.TEXT_CAP),
+                      file=sys.stderr)
+                return EXIT_REASONS['questions_invalid']
+            if not cleaned_goal.strip():
                 raise ValueError('questions_invalid')
             decisions = [d for d in questions.read_decisions(directory)
                          if d.get('schema') == 'orcexe.decision.v1'
@@ -1063,7 +1081,7 @@ def _plan_command(args):
                     raise ValueError('head_moved')
                 failure, step = 'manager_output_invalid', 'parse_manager'
                 parsed = parse_manager(final)
-            tasks = clean_tasks(parsed['tasks'], clean)
+            tasks = clean_tasks(parsed['tasks'], lambda text: clean(text)[:mapping.TEXT_CAP])
             failure, step = 'plan_rejected', 'checks'
             directories = globs.directory_keys([p for t in tasks for p in t['files']['allow']], repo)
             violations = checks(tasks, directories, test_paths=False)
