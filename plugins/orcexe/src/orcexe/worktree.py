@@ -23,6 +23,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from typing import Optional
 
@@ -31,6 +32,10 @@ from orcexe import fsio, gitutil, proc
 
 class WorktreeError(RuntimeError):
     """An unsafe operation or incomplete archive was refused."""
+
+
+class InvalidWorktreeGitfile(WorktreeError):
+    """The checkout's .git does not name its own linked registration."""
 
 
 @dataclass(frozen=True)
@@ -243,8 +248,44 @@ def assert_writable(path):
     raise WorktreeError("not_a_linked_worktree: " + str(path))
 
 
+def _require_gitfile(wt):
+    """Validate the link using only filesystem reads, before invoking any git."""
+    def target(gitfile):
+        if not stat.S_ISREG(os.lstat(gitfile).st_mode):
+            raise ValueError("not a regular gitfile")
+        data = gitfile.read_bytes().removesuffix(b"\n").removesuffix(b"\r")
+        if not data.startswith(b"gitdir: ") or not data[8:]:
+            raise ValueError("malformed gitfile")
+        return (gitfile.parent / os.fsdecode(data[8:])).resolve()
+
+    try:
+        path = Path(wt.path).resolve()
+        gitfile = path / ".git"
+        # Our layout identifies main independently of the untrusted gitfile.
+        root = path.parent.parent
+        main = root.with_name(root.name.removesuffix("-wt"))
+        if not root.name.endswith("-wt") or _layout(main, wt.spec)[1] != path:
+            raise ValueError("unmanaged_worktree")
+        registration = target(gitfile)
+        common = main / ".git"
+        if not common.is_dir():
+            # A main checkout may use --separate-git-dir.
+            common = target(common)
+        if registration.parent != (common / "worktrees").resolve():
+            raise ValueError("gitdir outside main worktree registrations")
+        # Git may suffix a registration name when checkout basenames collide;
+        # its backlink, rather than the basename alone, identifies this tree.
+        backlink = (registration / "gitdir").read_bytes().removesuffix(b"\n").removesuffix(b"\r")
+        if (registration / os.fsdecode(backlink)).resolve() != gitfile:
+            raise ValueError("gitdir belongs to another worktree")
+    except (OSError, ValueError, RuntimeError) as error:
+        raise InvalidWorktreeGitfile("invalid_worktree_gitfile: {}: {}".
+                                     format(wt.path, error)) from error
+
+
 def status(wt) -> dict:
     """Observe HEAD, tracked/untracked changes and commits since the recorded base."""
+    _require_gitfile(wt)
     _, head = _git(wt.path, "rev-parse", "--verify", "HEAD^{commit}")
     _, ahead = _git(wt.path, "rev-list", "--count", wt.base_commit + ".." + head)
     try:
@@ -284,6 +325,7 @@ def _verify(main, dest, manifest):
 
 def archive(repo_path, wt, dest_dir) -> dict:
     """Stage and archive final state; return a manifest only after verification."""
+    _require_gitfile(wt)
     owned, main = _require_managed(repo_path, wt)
     if os.path.lexists(dest_dir):
         raise WorktreeError("archive_exists: " + str(dest_dir))
@@ -332,6 +374,7 @@ def remove(repo_path, wt, *, archive_root) -> dict:
 
     archive_root convention: <main worktree>/.orcexe/archive/.
     """
+    _require_gitfile(wt)
     _, main = _require_managed(repo_path, wt)
     name = "-".join(filter(None, (wt.spec.task, wt.spec.cand, wt.spec.tool)))
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")

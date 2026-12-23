@@ -174,7 +174,11 @@ def clean_apply(main, candidates, clock=None):
                 if owned is None or not _unlinked(archive_root / owned.spec.plan):
                     skipped.append(item)
                     continue
-                worktree.remove(main, owned, archive_root=archive_root)
+                try:
+                    worktree.remove(main, owned, archive_root=archive_root)
+                except worktree.InvalidWorktreeGitfile:
+                    skipped.append(item)
+                    continue
             else:
                 root = main / '.orcexe' / 'runs'
                 if path.parent != root or not path.is_dir():

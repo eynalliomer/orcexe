@@ -11,6 +11,7 @@ import sys
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
+from tests.unit.test_worktree import swap_gitfile
 from orcexe import clean, cli, ledger, lease, worktree
 
 
@@ -418,6 +419,32 @@ class CleanPlanTests(GitFixture):
         self.assertEqual([i['kind'] for i in result['removed']], ['worktree'])
         self.assertEqual([i['kind'] for i in result['skipped']], ['run_dir'])
         self.assertTrue(directory.is_dir())
+
+    def test_cli_apply_skips_swapped_gitfile_and_continues(self):
+        swapped = []
+        for kind in ('directory', 'symlink', 'symlink-file', 'other-location'):
+            wt = self.make('bad-' + kind)
+            self.state(wt.spec.task, 'accepted', 'p')
+            swapped.append((wt, swap_gitfile(self, wt, kind)))
+        good = self.make('zz-good')
+        self.state(good.spec.task, 'accepted', 'p')
+        following = self.run_dir('after', 604801)
+        self.state(following.name, 'accepted')
+        expected = self.plan()
+        code, output = self.command('--apply', '--json')
+        self.assertEqual(code, 0, output)
+        result = json.loads(output)
+        self.assertEqual(result['skipped'], [i for i in expected if i.get('path') in
+                                            {wt.path for wt, _ in swapped}])
+        self.assertEqual({i['path'] for i in result['removed']}, {good.path, str(following)})
+        self.assertFalse(Path(good.path).exists())
+        self.assertFalse(following.exists())
+        for wt, marker in swapped:
+            with self.subTest(path=wt.path):
+                self.assertTrue(Path(wt.path).is_dir())
+                self.assertFalse(marker.exists())
+                self.assertNotIn(wt.path, [r['data']['path'] for r in
+                                         self.log.records(event='clean.removed')])
 
     def test_apply_rejects_symlinked_runs_and_forged_paths(self):
         directory = self.run_dir('done', 604801)

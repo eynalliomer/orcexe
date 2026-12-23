@@ -5,12 +5,48 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import stat
 import unittest
 from unittest import mock
 
 from tests.unit.test_gitutil import GitFixture
 from orcexe import proc, worktree
+
+
+def swap_gitfile(fixture, wt, kind):
+    """Install a repository-local command behind a replaced worktree .git."""
+    path = Path(wt.path)
+    marker = fixture.directory / (path.name + "-marker")
+    script = fixture.directory / (path.name + "-fsmonitor")
+    script.write_text("#!/bin/sh\nprintf ran > {}\nprintf '\\0'\n".format(
+        shlex.quote(str(marker))))
+    script.chmod(0o755)
+    rogue = fixture.directory / (path.name + "-rogue")
+    rogue.mkdir()
+    fixture.git_run(rogue, "init", "--quiet", "--template=")
+    fixture.git_run(rogue, "config", "core.fsmonitor", shlex.quote(str(script)))
+    fixture.git_run(rogue, "config", "core.worktree", str(path))
+    fixture.git_run(rogue, "fetch", "--quiet", str(fixture.main), wt.base_commit)
+    fixture.git_run(rogue, "reset", "--quiet", wt.base_commit)
+    fixture.git_run(rogue, "status", "--porcelain")
+    fixture.assertTrue(marker.exists(), "fsmonitor canary must execute in the rogue repository")
+    marker.unlink()
+    gitfile = path / ".git"
+    original = gitfile.read_bytes()
+    gitfile.unlink()
+    if kind == "directory":
+        shutil.move(str(rogue / ".git"), gitfile)
+    elif kind == "symlink":
+        gitfile.symlink_to(rogue / ".git", target_is_directory=True)
+    elif kind == "symlink-file":
+        saved = rogue / "valid-gitfile"
+        saved.write_bytes(original)
+        gitfile.symlink_to(saved)
+    else:
+        gitfile.write_text("gitdir: {}\n".format(rogue / ".git"))
+    return marker
 
 
 class IdentityTests(unittest.TestCase):
@@ -34,8 +70,7 @@ class IdentityTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GIT_DIR": "wrong", "TOKEN": "secret"}):
             with mock.patch("orcexe.worktree.proc.run", return_value=result) as runner:
                 with self.assertRaises(worktree.WorktreeError):
-                    worktree.status(worktree.Worktree("unused", "unused", "0" * 40,
-                                                     worktree.Spec("p", "t", "x")))
+                    worktree._git("unused", "rev-parse", "--verify", "HEAD^{commit}")
                 env = runner.call_args.kwargs["env"]
                 self.assertNotIn("GIT_DIR", env)
                 self.assertNotIn("TOKEN", env)
@@ -69,6 +104,76 @@ class WorktreeTests(GitFixture):
                              "--exclude-standard").split("\0")[:-1]
         return {name: hashlib.sha256((Path(directory) / name).read_bytes()).hexdigest()
                 for name in set(names) if (Path(directory) / name).is_file()}
+
+    def test_swapped_gitfile_refused_before_any_git_and_preserves_worktree(self):
+        for operation in ("status", "archive", "remove"):
+            for kind in ("directory", "symlink", "symlink-file", "other-location"):
+                with self.subTest(operation=operation, kind=kind):
+                    wt = self.make(operation + "-" + kind)
+                    marker = swap_gitfile(self, wt, kind)
+                    dest = self.archive_root / (operation + "-" + kind)
+                    with mock.patch.object(proc, "run", wraps=proc.run) as runner:
+                        with self.assertRaises(worktree.InvalidWorktreeGitfile):
+                            if operation == "status":
+                                worktree.status(wt)
+                            elif operation == "archive":
+                                worktree.archive(self.main, wt, dest)
+                            else:
+                                worktree.remove(self.main, wt, archive_root=dest)
+                    runner.assert_not_called()
+                    self.assertFalse(marker.exists())
+                    self.assertTrue(Path(wt.path).is_dir())
+                    self.assertFalse(dest.exists())
+                    self.assertTrue(self.branch_exists(wt.branch))
+
+    def test_gitfile_naming_another_registration_is_refused_before_git(self):
+        first, second = self.make("first"), self.make("second")
+        (Path(first.path) / ".git").write_bytes((Path(second.path) / ".git").read_bytes())
+        for operation in ("status", "archive", "remove"):
+            with self.subTest(operation=operation), mock.patch.object(proc, "run") as runner:
+                with self.assertRaises(worktree.InvalidWorktreeGitfile):
+                    if operation == "status":
+                        worktree.status(first)
+                    elif operation == "archive":
+                        worktree.archive(self.main, first, self.archive_root / "bad")
+                    else:
+                        worktree.remove(self.main, first, archive_root=self.archive_root)
+                runner.assert_not_called()
+                self.assertTrue(Path(first.path).is_dir())
+                self.assertTrue(Path(second.path).is_dir())
+
+    def test_missing_or_malformed_gitfile_refused_without_git(self):
+        for number, content in enumerate((None, b"", b"gitdir: \n", b"not a gitfile\n",
+                                          b"gitdir: /missing\n")):
+            wt = self.make("invalid" + str(number))
+            gitfile = Path(wt.path) / ".git"
+            gitfile.unlink()
+            if content is not None:
+                gitfile.write_bytes(content)
+            for operation in ("status", "archive", "remove"):
+                with self.subTest(content=content, operation=operation), \
+                        mock.patch.object(proc, "run") as runner:
+                    with self.assertRaises(worktree.InvalidWorktreeGitfile):
+                        if operation == "status":
+                            worktree.status(wt)
+                        elif operation == "archive":
+                            worktree.archive(self.main, wt, self.archive_root / "invalid")
+                        else:
+                            worktree.remove(self.main, wt, archive_root=self.archive_root)
+                    runner.assert_not_called()
+                    self.assertTrue(Path(wt.path).is_dir())
+                    self.assertFalse(self.archive_root.exists())
+
+    def test_relative_gitfile_and_registration_name_collision(self):
+        first = self.make("same")
+        second = worktree.create(self.main, worktree.Spec("other", "same", "fake"))
+        gitfile = Path(second.path) / ".git"
+        registration = Path(os.fsdecode(gitfile.read_bytes()[8:].removesuffix(b"\n")))
+        self.assertNotEqual(registration.name, Path(second.path).name)
+        gitfile.write_bytes(b"gitdir: " + os.fsencode(os.path.relpath(registration, second.path)) + b"\n")
+        for wt in (first, second):
+            self.assertEqual(worktree.status(wt)["head"], self.base)
+            self.assertTrue(worktree.remove(self.main, wt, archive_root=self.archive_root)["removed"])
 
     def test_create_list_status_layout_linked_origin_and_exclude(self):
         before = self.git_run(self.main, "status", "--porcelain", "-z")
@@ -160,7 +265,7 @@ class WorktreeTests(GitFixture):
         Path(wt.path).rename(moved)
         self.assertEqual(worktree.list_managed(self.main), [replace(wt, missing=True)])
         self.assertTrue(worktree.is_managed(self.main, wt.path))
-        with self.assertRaisesRegex(worktree.WorktreeError, "archive_unverified:"):
+        with self.assertRaises(worktree.InvalidWorktreeGitfile):
             worktree.remove(self.main, wt, archive_root=self.archive_root)
         self.assertTrue(self.branch_exists(wt.branch))
         self.assertTrue(moved.is_dir())
