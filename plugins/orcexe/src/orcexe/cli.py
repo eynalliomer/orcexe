@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import re
 from pathlib import Path
 import sys
@@ -226,6 +227,10 @@ def _ledger_command(args):
 
 def main(argv=None):
     """Run the CLI and return its exit status."""
+    if os.name != "nt" and "PATH" in os.environ:
+        os.environ["PATH"] = os.pathsep.join(
+            entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)
+        ) or os.defpath
     parser = argparse.ArgumentParser(prog="orcexe", description="Orchestrate AI coding tools.")
     subcommands = parser.add_subparsers(dest="command")
     clean_parser = subcommands.add_parser("clean", help="Preview cleanup of inactive task artifacts")
