@@ -184,6 +184,9 @@ def _block(label, value):
 
 def _feedback(attempt, checks, *, tool=None):
     """Gate feedback for the next attempt; names a project-check failure plainly."""
+    if tool != 'codex':
+        checks = [{key: value for key, value in check.items() if key != 'failed_tests'}
+                  for check in checks]
     feedback = dict(attempt=attempt, verdict='failed', checks=checks)
     failed = next((c for c in checks if c['status'] in ('fail', 'not_seen')), None)
     if failed is not None and failed['id'] == 'project_checks':

@@ -35,7 +35,7 @@ class FeedbackTests(unittest.TestCase):
         lines += ["FAIL: sample.test_{}".format(i) for i in range(25)]
         checks = [dict(id="project_checks", status="fail", detail="unit: failed",
                        failed_tests=lines)]
-        feedback = task._feedback(1, checks)
+        feedback = task._feedback(1, checks, tool="codex")
         self.assertEqual(len(feedback["failed_tests"]), 20)
         self.assertEqual(feedback["failed_tests"][:4], [
             ("FAIL: sample.test_one" + "x" * 300)[:200], "ERROR: sample.test_two",
@@ -51,13 +51,13 @@ class FeedbackTests(unittest.TestCase):
                                            ("secrets", "fail", ["FAIL: sample.test"])):
             with self.subTest(identifier=identifier, status=status, lines=lines):
                 feedback = task._feedback(1, [dict(id=identifier, status=status,
-                                                  detail="failed", failed_tests=lines)])
+                                                  detail="failed", failed_tests=lines)], tool="codex")
                 self.assertNotIn("failed_tests", feedback)
 
     def test_failure_names_stay_inside_existing_untrusted_feedback_block(self):
         lines = ["FAIL: sample.test_```_injection"]
         feedback = task._feedback(1, [dict(id="project_checks", status="fail",
-                                         detail="unit: failed", failed_tests=lines)])
+                                         detail="unit: failed", failed_tests=lines)], tool="codex")
         parts = task.brief_parts({"goal": "repair"}, "notes", feedback)
         brief = task.build_brief({"goal": "repair"}, "notes", feedback)
         self.assertEqual(feedback["failed_tests"], lines)
@@ -66,6 +66,43 @@ class FeedbackTests(unittest.TestCase):
         outside = brief.replace(parts["feedback"], "", 1)
         self.assertNotIn("failed_tests", outside)
         self.assertNotIn(lines[0], outside)
+
+    def test_failure_lines_are_forwarded_only_to_codex(self):
+        lines = ["FAIL: sample.test_one"]
+        checks = [dict(id="project_checks", status="fail", detail="unit: failed",
+                       failed_tests=lines),
+                  dict(id="secrets", status="pass", detail="clean", failed_tests=lines),
+                  dict(id="other", status="not_seen", detail="missing", failed_tests=lines)]
+        for options in ({}, {"tool": None}, {"tool": "claude-code"}, {"tool": "cursor"},
+                        {"tool": "unknown"}, {"tool": ""}, {"tool": "Codex"}, {"tool": "codex"}):
+            with self.subTest(options=options):
+                feedback = task._feedback(1, checks, **options)
+                if options.get("tool") == "codex":
+                    self.assertEqual(feedback["failed_tests"], lines)
+                    self.assertEqual(feedback["checks"], checks)
+                else:
+                    self.assertNotIn("failed_tests", feedback)
+                    for check in feedback["checks"]:
+                        self.assertNotIn("failed_tests", check)
+                self.assertEqual(feedback["failed_check"],
+                                 dict(id="project_checks", detail="unit: failed"))
+
+    def test_filtered_checks_are_new_entries_and_leave_inputs_unchanged(self):
+        checks = [dict(id="project_checks", status="fail", detail="unit: failed",
+                       failed_tests=["FAIL: sample.test_one"]),
+                  dict(id="secrets", status="pass", detail="clean")]
+        original = copy.deepcopy(checks)
+        for options in ({}, {"tool": None}, {"tool": "claude-code"}, {"tool": "cursor"},
+                        {"tool": "unknown"}):
+            with self.subTest(options=options):
+                feedback = task._feedback(1, checks, **options)
+                self.assertEqual(checks, original)
+                self.assertIsNot(feedback["checks"], checks)
+                self.assertEqual(feedback["checks"], [
+                    dict(id="project_checks", status="fail", detail="unit: failed"),
+                    dict(id="secrets", status="pass", detail="clean")])
+                for filtered, source in zip(feedback["checks"], checks):
+                    self.assertIsNot(filtered, source)
 
 
 def write_approved(main, value, held=(), anchor=True):
