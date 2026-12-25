@@ -647,9 +647,10 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
     ctx.adapter = ctx.executor_adapter = {
         'codex': task.CodexAdapter, 'claude-code': task.ClaudeCodeAdapter,
         'cursor': task.CursorAdapter}[ctx.selection['tool']]()
+    finished = False
 
     def on_signal(signum, frame):
-        if ctx.received is not None:
+        if finished or ctx.received is not None:
             return
         ctx.received = signum
         if ctx.adapter is not None and ctx.run_id is not None and ctx.adapter.cancel(ctx.active_run_id or ctx.run_id):
@@ -667,6 +668,7 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
         # The inherited parent handler cannot reach this child's active adapter.
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, on_signal)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
         before = ctx.main_before
         _sibling_guard(ctx, sibling)
         if ctx.main_before != before:
@@ -687,6 +689,7 @@ def _execute_child(state, sibling, connection, attempt, transition_lock):
         else:
             connection.send(('error', reason))
     finally:
+        finished = True
         connection.close()
 
 
@@ -757,11 +760,17 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
                 args=(state, siblings[1 - index], child, ctx.start + 1, transition_lock))
             children.append(process)
             try:
-                process.start()
+                # The child inherits this mask until its own handlers are installed.
+                old_mask = signal.pthread_sigmask(
+                    signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
                 try:
-                    os.setpgid(process.pid, process.pid)
-                except OSError:
-                    pass  # The child also establishes its group before executing.
+                    process.start()
+                    try:
+                        os.setpgid(process.pid, process.pid)
+                    except OSError:
+                        pass  # The child also establishes its group before executing.
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
             finally:
                 child.close()
         pending = set(range(2))
