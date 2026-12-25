@@ -11,6 +11,7 @@ publication tests with exit 2, state_tampered and T1 pending (30 others passed).
 """
 
 from contextlib import ExitStack
+import inspect
 import json
 import multiprocessing
 import os
@@ -745,20 +746,41 @@ class ExecutorObservationTests(unittest.TestCase):
 
 
 class ChildSignalTests(unittest.TestCase):
-    def run_child(self, trigger, *, run_id='executor', active_run_id=None, cancel=True, error=None):
+    def run_child(self, trigger, *, run_id='executor', active_run_id=None, cancel=True, error=None,
+                  on_close=None, on_unblock=None, events=None):
         state = dict(main=Path('/unused'), main_before=(), selection=dict(tool='codex'),
                      received=None, deferred=True, run_id=run_id, active_run_id=active_run_id)
         handlers = {}
         adapter = SimpleNamespace(cancel=mock.Mock(return_value=cancel))
         connection = mock.Mock()
+        if events is None:
+            events = []
+
+        def install(sig, handler):
+            events.append(('handler', sig))
+            handlers[sig] = handler
+
+        def mask(how, signals):
+            events.append(('mask', how, set(signals)))
+            if on_unblock is not None and how == signal.SIG_UNBLOCK:
+                on_unblock(handlers)
+            return set()
+
+        def close():
+            events.append(('close',))
+            if on_close is not None:
+                on_close(handlers)
+
+        connection.close.side_effect = close
 
         def guard(ctx, sibling):
+            events.append(('guard',))
             trigger(ctx, handlers)
             ctx.guard = mock.Mock()
 
         with mock.patch.object(planrun.os, 'setpgid'), \
-                mock.patch.object(planrun.signal, 'signal', side_effect=lambda sig, handler:
-                    handlers.update({sig: handler})), \
+                mock.patch.object(planrun.signal, 'signal', side_effect=install), \
+                mock.patch.object(planrun.signal, 'pthread_sigmask', side_effect=mask), \
                 mock.patch.object(planrun.ledger, 'Ledger'), \
                 mock.patch.object(planrun, '_ExecutorLog'), \
                 mock.patch.object(planrun, '_sibling_guard', side_effect=guard), \
@@ -768,6 +790,43 @@ class ChildSignalTests(unittest.TestCase):
         self.assertEqual(set(handlers), {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
         connection.close.assert_called_once_with()
         return adapter, connection, execute
+
+    def test_child_unblocks_immediately_after_handlers_and_never_masks_at_exit(self):
+        events = []
+        self.run_child(lambda *args: None, events=events)
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        self.assertEqual(events, [('handler', sig) for sig in signals] + [
+            ('mask', signal.SIG_UNBLOCK, set(signals)), ('guard',), ('close',)])
+        self.assertEqual(list(inspect.signature(planrun._execute_child).parameters),
+                         ['state', 'sibling', 'connection', 'attempt', 'transition_lock'])
+
+    def test_pending_child_stop_is_handled_before_executor_work(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                adapter, connection, execute = self.run_child(lambda *args: None, run_id=None,
+                    on_unblock=lambda handlers: handlers[sig](sig, None))
+                adapter.cancel.assert_not_called()
+                execute.assert_not_called()
+                connection.send.assert_called_once_with(('error', 'cancelled'))
+
+    def test_child_signals_at_close_neither_cancel_nor_escape_after_success_or_error(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for cancel in (False, True):
+                for error in (None, ValueError('executor failed')):
+                    with self.subTest(signal=sig, cancel=cancel, error=error):
+                        contexts, escaped = [], []
+
+                        def close(handlers):
+                            try:
+                                handlers[sig](sig, None)
+                            except BaseException as caught:
+                                escaped.append(caught)
+
+                        adapter, _, _ = self.run_child(lambda ctx, handlers: contexts.append(ctx),
+                            cancel=cancel, error=error, on_close=close)
+                        self.assertEqual(escaped, [], 'a finished child escaped into parent cleanup')
+                        self.assertIsNone(contexts[0].received)
+                        adapter.cancel.assert_not_called()
 
     def test_child_signals_cancel_active_run_even_when_deferred(self):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -816,6 +875,95 @@ class ChildSignalTests(unittest.TestCase):
             error=ledger.ForeignRecord())
         connection.send.assert_called_once_with(('error', 'state_tampered',
             'ledger: .orcexe/ledger.jsonl'))
+
+
+class PairStartSignalTests(unittest.TestCase):
+    def assert_start_mask(self, failure=None):
+        signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+        # Preserve both an unrelated signal and an already blocked stop signal.
+        old_mask = {signal.SIGUSR1, signal.SIGTERM}
+        current_mask, events = set(old_mask), []
+        context = mock.Mock()
+        contexts = [SimpleNamespace(task_id=key, plan_id='plan', directory=Path('/unused') / key,
+            wt=SimpleNamespace(branch=key), contract=dict(files=dict(allow=[key])),
+            dispatch_id=key, timeout=1, received=None, start=0, frozen=False, state='running')
+            for key in ('T1', 'T2')]
+        children = [mock.Mock(pid=101 + index) for index in range(2)]
+        connections = [(mock.Mock(), mock.Mock()) for _ in contexts]
+        context.Process.side_effect = children
+        context.Pipe.side_effect = connections
+        stop = RuntimeError('stop after launch')
+
+        def mask(how, values):
+            nonlocal current_mask
+            previous = set(current_mask)
+            events.append(('mask', how, set(values)))
+            if how == signal.SIG_BLOCK:
+                current_mask.update(values)
+            elif how == signal.SIG_SETMASK:
+                current_mask = set(values)
+            else:
+                self.fail('unexpected signal mask operation')
+            return previous
+
+        def start(index):
+            events.append(('start', index, set(current_mask)))
+            if failure == 'start':
+                raise stop
+
+        def setpgid(pid, pgid):
+            events.append(('setpgid', pid, pgid, set(current_mask)))
+            if failure == 'setpgid':
+                raise stop
+            if failure == 'setpgid_oserror':
+                raise OSError('child already established its group')
+
+        for index, child in enumerate(children):
+            child.start.side_effect = lambda index=index: start(index)
+            child.is_alive.return_value = False
+            connections[index][1].close.side_effect = lambda index=index: events.append(
+                ('close', index, set(current_mask)))
+
+        with mock.patch.object(planrun.multiprocessing, 'get_context', return_value=context), \
+                mock.patch.object(planrun.signal, 'signal'), \
+                mock.patch.object(planrun.signal, 'pthread_sigmask', side_effect=mask), \
+                mock.patch.object(planrun.os, 'setpgid', side_effect=setpgid), \
+                mock.patch.object(planrun.os, 'killpg'), \
+                mock.patch.object(task, '_new_task_context', side_effect=contexts), \
+                mock.patch.object(task, '_prepare_task', return_value=None), \
+                mock.patch.object(task, '_close_task'), \
+                mock.patch.object(task.gate_lite, 'snapshot_controls'), \
+                mock.patch.object(planrun, '_sibling_guard'), \
+                mock.patch.object(lease, 'acquire', side_effect=['lease1', 'lease2']), \
+                mock.patch.object(lease, 'release'), \
+                mock.patch.object(planrun, 'wait_connections', side_effect=stop):
+            with self.assertRaises(RuntimeError) as caught:
+                planrun._run_pair(Path('/unused'), dict(plan_id='plan'), mock.Mock(), ['T1', 'T2'],
+                    resume=False, budget=None, load_max=0, load_probe=None)
+        self.assertIs(caught.exception, stop)
+        expected = []
+        count = 1 if failure in ('start', 'setpgid') else 2
+        for index in range(count):
+            expected.extend([('mask', signal.SIG_BLOCK, signals),
+                             ('start', index, old_mask | signals)])
+            if failure != 'start':
+                expected.append(('setpgid', children[index].pid, children[index].pid,
+                                 old_mask | signals))
+            expected.extend([('mask', signal.SIG_SETMASK, old_mask), ('close', index, old_mask)])
+        self.assertEqual(events, expected)
+        self.assertEqual(current_mask, old_mask)
+        self.assertEqual(context.Process.call_count, count)
+        for call in context.Process.call_args_list:
+            self.assertIs(call.kwargs['target'], planrun._execute_child)
+            self.assertEqual(len(call.kwargs['args']), 5)
+
+    def test_parent_masks_both_starts_and_process_groups_then_restores_original_mask(self):
+        self.assert_start_mask()
+
+    def test_parent_restores_original_mask_when_start_or_setpgid_raises(self):
+        for failure in ('start', 'setpgid', 'setpgid_oserror'):
+            with self.subTest(failure=failure):
+                self.assert_start_mask(failure)
 
 
 class TamperDetailTests(unittest.TestCase):
