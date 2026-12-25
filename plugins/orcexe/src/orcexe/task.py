@@ -413,6 +413,18 @@ class _TaskContext(SimpleNamespace):
         self.wt = self.plan = None
         self.accepted_commit = None
         self.deferred = False
+        self.controls_changed = False
+
+
+def _controls_unchanged(ctx):
+    try:
+        unchanged = gate_lite.snapshot_controls(ctx.main, ctx.wt) == ctx.controls
+    except Exception:
+        unchanged = False
+    result = getattr(ctx, 'result', None) or {}
+    ctx.controls_changed = (getattr(ctx, 'controls_changed', False) or not unchanged
+                            or 'git_controls_changed' in result.get('warnings', []))
+    return not ctx.controls_changed
 
 
 def _prepare_task(ctx):
@@ -563,12 +575,12 @@ def _prepare_task(ctx):
         _check_head(ctx.main, ctx.contract, base)
         ctx.wt = do.worktree.create(ctx.main, do.worktree.Spec(plan='task', task=ctx.dispatch_id,
                                                             tool=ctx.selection['tool']), base=base)
+        ctx.controls = gate_lite.snapshot_controls(ctx.main, ctx.wt)
     finally:
         ctx.deferred = False
     if ctx.received is not None:
         raise do._Cancelled()
     _check_head(ctx.main, ctx.contract, ctx.wt.base_commit)
-    ctx.controls = gate_lite.snapshot_controls(ctx.main, ctx.wt)
     ctx.commands = gate_lite.detect_commands(ctx.main, ctx.wt.base_commit)
     ctx.main_snapshot = lambda: _main_snapshot(ctx.main, ctx.wt, ctx.dispatch_id, chain=ctx.chain)
     ctx.main_before = ctx.main_snapshot()
@@ -599,7 +611,8 @@ def _execute_attempt(ctx, attempt):
                     mode=0o600)
     req = RunRequest(run_id=ctx.run_id, task=ctx.task_id, tool=ctx.selection['tool'], model=ctx.selection['model'],
                      effort=ctx.selection['effort'], profile='write', workdir=ctx.wt.path,
-                     brief_path=str(brief_path), run_dir=str(ctx.attempt_dir), timeout_s=ctx.timeout)
+                     brief_path=str(brief_path), run_dir=str(ctx.attempt_dir), timeout_s=ctx.timeout,
+                     controls_unchanged=lambda: _controls_unchanged(ctx))
     ctx.current_request = req
     read_contract(ctx.contract_path, ctx.digest)
     ctx.deferred = True
@@ -641,11 +654,13 @@ def _execute_attempt(ctx, attempt):
     finally:
         ctx.deferred = False
     ctx.contract = read_contract(ctx.contract_path, ctx.digest)
+    # A failed adapter check is sticky, even if controls were restored later.
+    if 'git_controls_changed' in ctx.result['warnings']:
+        ctx.controls_changed = True
+    if not _controls_unchanged(ctx):
+        return ctx.finish('rejected', 'git_controls_changed')
     if ctx.received is not None:
         raise do._Cancelled()
-    # Never enter Git with executor-modified controls.
-    if gate_lite.snapshot_controls(ctx.main, ctx.wt) != ctx.controls:
-        return ctx.finish('rejected', 'git_controls_changed')
     planrun.wait(ctx.threshold, 'gate', ctx.log, ctx.task_id, ctx.plan_id, **(ctx._load_probe or {}))
     if ctx.received is not None:
         raise do._Cancelled()
@@ -818,7 +833,7 @@ def _judge_attempt(ctx, attempt):
     if isolation.tampered(gate):
         return ctx.finish('rejected', 'state_tampered')
     read_contract(ctx.contract_path, ctx.digest)
-    if gate_lite.snapshot_controls(ctx.main, ctx.wt) != ctx.controls:
+    if not _controls_unchanged(ctx):
         return ctx.finish('rejected', 'git_controls_changed')
     l1_reason = None
     l1_accepted = False
@@ -943,7 +958,7 @@ def _judge_attempt(ctx, attempt):
                         failure_stage[id(check)] = 'audit'
                     else:
                         l1_reason, l1_accepted = outcome['reason'], False
-        if gate_lite.snapshot_controls(ctx.main, ctx.wt) != ctx.controls:
+        if not _controls_unchanged(ctx):
             return ctx.finish('rejected', 'git_controls_changed')
     # The gate receipt binds immutable objects. As with do, a later
     # main HEAD advancement changes landing advice to cherry-pick.
@@ -1073,7 +1088,8 @@ def _new_task_context(plan_id, task_id, repo=None, *, timeout=1800, _context=Non
         if final not in ('accepted', 'gate_passed') and 'auditor' in ctx.summary:
             ctx.summary['auditor'] = None  # no auditor line on a rejected/exhausted/diagnosing task
         ctx.summary.update(state=final, reason=reason,
-                           exit_code=130 if ctx.received is not None else EXIT_REASONS.get(reason or final, 1))
+                           exit_code=130 if ctx.received is not None and reason != 'git_controls_changed'
+                           else EXIT_REASONS.get(reason or final, 1))
         return ctx.summary
 
     def start_call():
@@ -1097,13 +1113,14 @@ def _new_task_context(plan_id, task_id, repo=None, *, timeout=1800, _context=Non
 
 def _close_task(ctx):
     try:
-        if (ctx.received is not None or ctx.summary['state'] == 'interrupted') and ctx.wt is not None:
+        if ((ctx.received is not None or ctx.summary['state'] == 'interrupted')
+                and ctx.wt is not None and _controls_unchanged(ctx)):
             # Cancel has completed before archiving/removing this checkout.
             do.worktree.remove(ctx.main, ctx.wt, archive_root=ctx.main / '.orcexe/archive')
         if (ctx._context is None and ctx.plan is not None
                 and ctx.summary['reason'] != 'state_tampered'):
             planrun.write_status(ctx.main, ctx.plan, ctx.log)
-        if ctx.received is not None:
+        if ctx.received is not None and not ctx.controls_changed:
             ctx.summary['exit_code'] = 130
     finally:
         for sig, handler in ctx.handlers.items():

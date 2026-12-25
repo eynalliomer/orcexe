@@ -74,7 +74,8 @@ def _environment():
 
 def _git(path, *args, nul=False, allow_failure=False):
     lines = []
-    result = proc.run(["git", "--no-pager", *args], cwd=str(path), env=_environment(),
+    result = proc.run(["git", "--no-pager", "-c", "core.fsmonitor=false",
+                       "-c", "core.hooksPath=/dev/null", *args], cwd=str(path), env=_environment(),
                       timeout_s=10, stall_s=10, on_line=lines.append,
                       stderr_tail_bytes=_STDERR_BYTES)
     if (result.status != "exited" or result.truncated_lines or result.pipes_held):
@@ -235,7 +236,7 @@ def _porcelain(text):
 
 def _status(path):
     _, text = _git(path, "status", "--porcelain=v1", "-z",
-                   "--untracked-files=all", nul=True)
+                   "--untracked-files=all", "--ignore-submodules=dirty", nul=True)
     return _porcelain(text)
 
 
@@ -274,7 +275,7 @@ def fingerprints(path, files):
 def changed_since(path, head_before, dirty_before, fingerprints_before=None):
     current_head = head(path)
     files, untracked = _status(path)
-    args = ["diff", "--name-only", "--no-renames", "--no-relative", "-z"]
+    args = ["diff", "--ignore-submodules=dirty", "--name-only", "--no-renames", "--no-relative", "-z"]
     # Comparing to the original HEAD also detects changes committed by an agent.
     if head_before is not None:
         _, text = _git(path, *args, head_before, "--", nul=True)

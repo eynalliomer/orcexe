@@ -573,7 +573,8 @@ def run_do(task, repo=None, *, dry_run=False, timeout=1800, model_constraint=Non
                 summary.setdefault("warnings", []).append("trust_snapshot_failed:" + type(error).__name__)
         request = RunRequest(run_id=run_id, task=task_id, tool=decision["tool"],
             model=decision["model"], effort=decision["effort"], profile="write", workdir=wt.path,
-            brief_path=str(directory / "brief-src.md"), run_dir=str(directory), timeout_s=timeout)
+            brief_path=str(directory / "brief-src.md"), run_dir=str(directory), timeout_s=timeout,
+            controls_unchanged=lambda: gate_lite.snapshot_controls(main, wt) == controls)
         try:
             # P2-2: any ledger/head/run-directory change during the executor is terminal.
             result = runguard.Guard(main, directory.parent, log).run(lambda: adapter.run(request), directory)
@@ -585,22 +586,29 @@ def run_do(task, repo=None, *, dry_run=False, timeout=1800, model_constraint=Non
                                  run_id, trust_config)
                 except Exception as error:
                     summary.setdefault("warnings", []).append("trust_ledger_record_failed:" + type(error).__name__)
-        # Compare controls first: never run Git under changed executor controls.
+        # Compare controls before cancellation, main snapshots or gate Git.
         try:
-            unchanged = (gate_lite.snapshot_controls(main, wt) == controls
-                         and _main_snapshot(main, task_id) == main_before)
+            controls_ok = ("git_controls_changed" not in result["warnings"]
+                           and gate_lite.snapshot_controls(main, wt) == controls)
+        except Exception:
+            controls_ok = False
+        try:
+            unchanged = controls_ok and _main_snapshot(main, task_id) == main_before
         except Exception:
             unchanged = False
-        if received is not None:
+        if received is not None and controls_ok:
             raise _Cancelled()
         validate_run_result(result, run_dir=directory)
         log.append("attempt.ended", task_id, {key: result[key] for key in
                    ("run_id", "status", "exit_code", "duration_ms", "usage", "warnings")})
         if not unchanged:
             summary.update(verdict="failed", exit_code=exitcodes.FAIL,
-                failed_check="main_repository_changed", detail="main HEAD, refs, status or Git controls changed",
-                message="Main repository changed during executor run.", self_report=result["self_report"])
+                failed_check="main_repository_changed" if controls_ok else "git_controls_changed",
+                detail="main HEAD, refs, status or Git controls changed",
+                message="Main repository or Git controls changed during executor run.", self_report=result["self_report"])
             report = _report(summary, directory)
+            # Preserve the documented ledger reason for repository/control changes;
+            # failed_check and the adapter warning identify changed controls.
             log.append("task.state", task_id, {"from": state, "to": "failed", "reason": "main_repository_changed"})
             state = "failed"
             return report

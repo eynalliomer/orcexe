@@ -26,7 +26,7 @@ from orcexe.adapters.base import (safe_write_text, safe_write_json, safe_append_
 from orcexe import envfilter, gitutil, proc, redact, trust
 from orcexe.adapters.base import (Adapter, RunRequest, validate_run_result,
                                   _ARTIFACTS, _USAGE, _require, _redact_final,
-                                  _collect_final_redaction_warnings)
+                                  _collect_final_redaction_warnings, _controls_unchanged)
 from orcexe.manifest import load_manifest
 
 _MANIFEST = Path(__file__).resolve().parents[3] / 'adapters' / 'cursor.yaml'
@@ -364,6 +364,7 @@ class CursorAdapter(Adapter):
             return [name for name in files if not (
                 root / name == directory or directory in (root / name).parents)]
 
+        controls_ok = True
         before_head = gitutil.head(req.workdir)
         before_dirty = repository_files(gitutil.dirty(req.workdir))
         before_fingerprints = gitutil.fingerprints(req.workdir, before_dirty)
@@ -427,6 +428,7 @@ class CursorAdapter(Adapter):
                 _require(req.run_id not in self._active, "run_id already active")
                 self._active[req.run_id] = cancel_event
             try:
+                main = Path(gitutil.main_worktree(req.workdir))
                 config = self._config_path()
                 snapshot = self._snapshot_model(config, warnings)
                 projects = config.parent.expanduser().absolute() / "projects"
@@ -439,11 +441,11 @@ class CursorAdapter(Adapter):
                     observed = proc.run(argv, cwd=str(req.workdir), env=self._environment(),
                         timeout_s=req.timeout_s, stall_s=req.stall_s, on_line=on_line,
                         cancel_event=cancel_event, kill_grace_s=self._kill_grace_s)
+                    controls_ok = _controls_unchanged(req)
                 finally:
                     self._restore_model(config, snapshot, warnings)
                     if projects_before is not None:
                         try:
-                            main = Path(gitutil.main_worktree(req.workdir))
                             grants = [argv[i + 1] for i, token in enumerate(argv[:-1]) if token == "--add-dir"]
                             grants += [token.partition("=")[2] for token in argv if token.startswith("--add-dir=")]
                             trust.record(main / ".orcexe" / "trust-ledger.json", projects_before,
@@ -476,7 +478,13 @@ class CursorAdapter(Adapter):
                 warnings.append("output_capped")
             if shell_calls:
                 warnings.append('shell_used:{}'.format(shell_calls))
-        after = gitutil.changed_since(req.workdir, before_head, before_dirty, before_fingerprints)
+        if controls_ok:
+            after = gitutil.changed_since(req.workdir, before_head, before_dirty, before_fingerprints)
+        else:
+            status = "failed"
+            warnings.append("git_controls_changed")
+            # HEAD and paths are unobserved: never query the changed checkout.
+            after = {"head": None, "diff_files": [], "untracked": []}
         after["diff_files"] = repository_files(after["diff_files"])
         after["untracked"] = repository_files(after["untracked"])
         if before_head != after["head"]:

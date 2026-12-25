@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "plugins" / "orcexe" / "src"))
 from orcexe.adapters import RunRequest, validate_run_result
+from tests.unit.test_gitutil import GitFixture
 
 
 def valid_result(directory):
@@ -110,6 +111,9 @@ class RunResultTests(unittest.TestCase):
         req = RunRequest("T1-r1", "T1", "codex", "gpt-6-luna", "low", "review",
                          str(self.directory), str(brief), str(self.directory / "run"))
         self.assertEqual((req.timeout_s, req.stall_s), (1800, 300))
+        self.assertIsNone(req.controls_unchanged)
+        check = lambda: True
+        self.assertIs(replace(req, controls_unchanged=check).controls_unchanged, check)
         with self.assertRaises(FrozenInstanceError):
             req.model = "other"
         with self.assertRaises(TypeError):
@@ -119,8 +123,90 @@ class RunResultTests(unittest.TestCase):
                      "profile": ("bad", None), "model": ("", None), "effort": ("", None),
                      "workdir": ("relative", str(brief)), "brief_path": ("relative", str(self.directory)),
                      "run_dir": ("relative",), "timeout_s": (0, -1, True, float("inf")),
-                     "stall_s": (0, -1, float("nan"))}
+                     "stall_s": (0, -1, float("nan")), "controls_unchanged": (True, 1, "check")}
         for key, values in mutations.items():
             for value in values:
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     replace(req, **{key: value})
+
+
+class RunCommandControlsTests(GitFixture):
+    def setUp(self):
+        super().setUp()
+        self.seed()
+        self.work = self.linked()
+        (self.work / 'subdirectory').mkdir()
+        self.brief = self.directory / 'brief.md'
+        self.brief.write_text('Review fixture')
+
+    def invoke(self, callback, *, snapshot_error=False):
+        from contextlib import redirect_stdout
+        import io
+        import json
+        import os
+        from types import SimpleNamespace
+        from unittest import mock
+        from orcexe import gate_lite, run
+
+        args = SimpleNamespace(workdir=str(self.work / 'subdirectory'), brief=str(self.brief),
+            run_id='manual', tool='codex', model='gpt-6-luna', effort='low', profile='review',
+            timeout_min=1, stall_min=1, json=True)
+        adapter = SimpleNamespace(manifest=SimpleNamespace(family='openai'),
+                                  cancel=mock.Mock(return_value=True))
+        requests, snapshots, handlers = [], [], {}
+        original_snapshot = gate_lite.snapshot_controls
+        def snapshot(main, checkout):
+            snapshots.append((main, checkout.path))
+            if snapshot_error:
+                raise OSError('fixture snapshot failure')
+            return original_snapshot(main, checkout)
+        def execute(req):
+            requests.append(req)
+            return callback(req, handlers)
+        adapter.run = execute
+        def install(sig, handler):
+            handlers[sig] = handler
+            return None
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(run, 'CodexAdapter', return_value=adapter), \
+                mock.patch.object(gate_lite, 'snapshot_controls', side_effect=snapshot), \
+                mock.patch.object(run.signal, 'signal', side_effect=install), redirect_stdout(output):
+            code = run.run_command(args)
+        return code, json.loads(output.getvalue()), requests, snapshots
+
+    def test_manual_run_compares_controls_at_checkout_root_before_start(self):
+        from orcexe import run
+        def execute(req, handlers):
+            self.assertTrue(req.controls_unchanged())
+            (self.work / '.git').write_text('invalid gitfile\n')
+            self.assertIs(req.controls_unchanged(), False)
+            return run._minimal_result(req, 'openai', 'failed', ['git_controls_changed'])
+        code, result, requests, snapshots = self.invoke(execute)
+        self.assertEqual((code, result['status']), (1, 'failed'))
+        self.assertIn('git_controls_changed', result['warnings'])
+        self.assertTrue(callable(requests[0].controls_unchanged))
+        self.assertEqual(len(snapshots), 3)
+        self.assertTrue(all(path == str(self.work) for _, path in snapshots))
+
+    def test_manual_run_warns_when_snapshot_is_unobservable(self):
+        from orcexe import run
+        def execute(req, handlers):
+            self.assertIsNone(req.controls_unchanged)
+            return run._minimal_result(req, 'openai', 'completed', []) | {'exit_code': 0}
+        code, result, requests, snapshots = self.invoke(execute, snapshot_error=True)
+        self.assertEqual((code, result['status']), (0, 'completed'))
+        self.assertIn('git_controls_unobservable', result['warnings'])
+        self.assertEqual(len(snapshots), 1)
+        self.assertIsNone(requests[0].controls_unchanged)
+
+    def test_manual_cancel_does_not_override_changed_controls_failure(self):
+        import signal
+        from orcexe import run
+        def execute(req, handlers):
+            handlers[signal.SIGINT](signal.SIGINT, None)
+            return run._minimal_result(req, 'openai', 'failed', ['git_controls_changed', 'pipes_held'])
+        code, result, _, _ = self.invoke(execute)
+        self.assertEqual((code, result['status']), (1, 'failed'))
+        self.assertIn('signal_SIGINT', result['warnings'])
+        self.assertIn('git_controls_changed', result['warnings'])

@@ -64,8 +64,46 @@ class DoSafetyTests(DoFixture):
     def test_l2_controls_checked_before_gate(self):
         def evil(wt):
             self.git('config', 'core.fsmonitor', 'evil-command')
-        self.assert_main_changed(evil)
+        self.gate = mock.Mock(side_effect=AssertionError('gate after changed controls'))
+        with self.executor(after=evil):
+            result = self.invoke()
+        self.assertEqual((result['verdict'], result['exit_code'], result['failed_check']),
+                         ('failed', exitcodes.FAIL, 'git_controls_changed'), result)
+        self.gate.assert_not_called()
+        receipt = json.loads((self.repo / '.orcexe/runs' / result['run_id'] / 'result.json').read_text())
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertIn('git_controls_changed', receipt['warnings'])
+        self.assertNotIn('land_commands', result)
+        self.assertEqual([r['data'] for r in self.log().records(event='task.state')],
+                         [{'from': 'running', 'to': 'failed', 'reason': 'main_repository_changed'}])
 
+    def test_changed_controls_warning_is_terminal_after_restore(self):
+        original = {}
+        def tamper(wt):
+            original['file'] = wt / '.git'
+            original['bytes'] = original['file'].read_bytes()
+            original['file'].write_text('invalid gitfile\n')
+        real_factory = self.factory
+        def factory(*args, **kwargs):
+            adapter = real_factory(*args, **kwargs)
+            real_run = adapter.run
+            def run(request):
+                result = real_run(request)
+                original['file'].write_bytes(original['bytes'])
+                self.assertTrue(request.controls_unchanged())
+                return result
+            adapter.run = run
+            return adapter
+        self.factory = factory
+        self.gate = mock.Mock(side_effect=AssertionError('gate after changed controls'))
+        with self.executor(after=tamper):
+            result = self.invoke()
+        self.assertEqual((result['verdict'], result['exit_code'], result['failed_check']),
+                         ('failed', exitcodes.FAIL, 'git_controls_changed'), result)
+        self.gate.assert_not_called()
+        self.assertNotIn('land_commands', result)
+        self.assertEqual([r['data'] for r in self.log().records(event='task.state')],
+                         [{'from': 'running', 'to': 'failed', 'reason': 'main_repository_changed'}])
 
     def test_l2_other_refs_and_symbolic_head_are_observed(self):
         self.assert_main_changed(lambda wt: self.git('update-ref', 'refs/tags/evil', 'HEAD', cwd=wt))

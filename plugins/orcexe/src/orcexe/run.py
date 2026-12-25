@@ -1,5 +1,6 @@
 """Run one user-selected executor; observed results alone determine the exit."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import os
@@ -7,10 +8,11 @@ from pathlib import Path
 import secrets
 import signal
 import threading
+from types import SimpleNamespace
 
 from orcexe.adapters.base import (safe_write_text, safe_write_json)
 
-from orcexe import exitcodes, fsio, gitutil, redact, trust
+from orcexe import exitcodes, fsio, gate_lite, gitutil, redact, trust
 from orcexe.adapters import (ClaudeCodeAdapter, CodexAdapter, CursorAdapter,
                              RunRequest, validate_run_result)
 
@@ -21,6 +23,8 @@ class _Cancelled(BaseException):
 
 def result_exit_code(result):
     """Map observed run.v1 status to the manual-run CLI contract."""
+    if "git_controls_changed" in result["warnings"]:
+        return exitcodes.FAIL
     if "pipes_held" in result["warnings"]:
         return exitcodes.USAGE
     if result["status"] == "failed":
@@ -168,6 +172,15 @@ def run_command(args):
                 except (OSError, ValueError) as error:
                     warnings.append("trust_snapshot_failed:" + type(error).__name__)
             try:
+                root = gitutil.toplevel(workdir)
+                checkout = SimpleNamespace(path=root)
+                controls = gate_lite.snapshot_controls(main, checkout)
+            except Exception:
+                warnings.append("git_controls_unobservable")
+            else:
+                req = replace(req, controls_unchanged=lambda:
+                              gate_lite.snapshot_controls(main, checkout) == controls)
+            try:
                 result = adapter.run(req)
             finally:
                 if before is not None:
@@ -191,7 +204,8 @@ def run_command(args):
             while True:
                 publishing_signal = received
                 if publishing_signal is not None:
-                    result["status"] = "cancelled"
+                    if "git_controls_changed" not in result["warnings"]:
+                        result["status"] = "cancelled"
                     warnings.append("signal_" + signal.Signals(publishing_signal).name)
                 result["warnings"] = list(dict.fromkeys(result["warnings"] + warnings))
                 validate_run_result(result, run_dir=directory)

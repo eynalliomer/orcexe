@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 from pathlib import Path
 import sys
 import unittest
@@ -16,7 +17,7 @@ from unittest import mock
 from tests.unit.test_gitutil import GitFixture, ROOT
 from tests.unit.test_planning import task as plan_task
 from tests.unit.test_questions import project
-from orcexe import classify, cli, do, fsio, gate_lite, isolation, ledger, planning, task, task_gate, task_l0, task_l1, worktree
+from orcexe import classify, cli, do, fsio, gate_lite, isolation, ledger, planning, proc, task, task_gate, task_l0, task_l1, worktree
 from orcexe.adapters.codex import CodexAdapter
 
 
@@ -727,6 +728,46 @@ class TaskTests(TaskFixture):
         self.assertEqual((code, result['state']), (0, 'gate_passed'), result)
         self.assertNotEqual(self.git_run(self.main, 'rev-parse', result['land']['ref']).strip(), commits[0])
         self.assertEqual(self.git_run(self.main, 'rev-parse', result['land']['ref'] + '^').strip(), self.head)
+
+    def test_changed_controls_are_terminal_even_after_restore(self):
+        saved = {}
+        real = proc.run
+        def run(argv, **options):
+            result = real(argv, **options)
+            if len(argv) > 1 and argv[1] == 'exec':
+                gitfile = Path(options['cwd']) / '.git'
+                saved['gitfile'], saved['bytes'] = gitfile, gitfile.read_bytes()
+                gitfile.write_text('invalid gitfile\n')
+            return result
+        def restore(req):
+            saved['gitfile'].write_bytes(saved['bytes'])
+        with mock.patch.object(proc, 'run', side_effect=run), \
+                mock.patch.object(task_gate, 'observe') as observe:
+            code, result, _ = self.invoke(after=restore)
+        self.assertEqual((code, result['reason'], result['attempts']), (1, 'git_controls_changed', 1), result)
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(callable(self.requests[0].controls_unchanged))
+        observe.assert_not_called()
+        receipt = json.loads((Path(self.requests[0].run_dir) / 'result.json').read_text())
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertIn('git_controls_changed', receipt['warnings'])
+
+    def test_cancelled_changed_checkout_is_never_archived(self):
+        real = proc.run
+        def run(argv, **options):
+            result = real(argv, **options)
+            if len(argv) > 1 and argv[1] == 'exec':
+                (Path(options['cwd']) / '.git').write_text('invalid gitfile\n')
+                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return result
+        with mock.patch.object(proc, 'run', side_effect=run), \
+                mock.patch.object(do.worktree, 'remove') as remove, \
+                mock.patch.object(task_gate, 'observe') as observe:
+            code, result, _ = self.invoke()
+        self.assertEqual((code, result['reason'], result['attempts']), (1, 'git_controls_changed', 1), result)
+        remove.assert_not_called()
+        observe.assert_not_called()
+        self.assertTrue(Path(self.requests[0].workdir).exists())
 
     def test_controls_are_checked_before_observing_executor_git(self):
         def tamper(req):

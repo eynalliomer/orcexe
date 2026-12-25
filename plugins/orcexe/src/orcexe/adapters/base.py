@@ -28,6 +28,7 @@ import threading
 import secrets
 import stat
 import sys
+from typing import Callable, Optional
 
 from orcexe import envfilter, gitutil, proc, redact
 from orcexe.manifest import Manifest, load_manifest, meets_min_version
@@ -287,8 +288,17 @@ class RunRequest:
     run_dir: str
     timeout_s: float = 1800
     stall_s: float = 300
+    controls_unchanged: Optional[Callable[[], bool]] = None
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        # Parallel plan workers install their own process-local comparison.
+        state["controls_unchanged"] = None
+        return state
 
     def __post_init__(self):
+        _require(self.controls_unchanged is None or callable(self.controls_unchanged),
+                 "controls_unchanged must be callable or None")
         _require(isinstance(self.run_id, str) and _RUN_ID.fullmatch(self.run_id),
                  "invalid run_id")
         for key in ("task", "tool", "model", "effort"):
@@ -305,6 +315,14 @@ class RunRequest:
             value = getattr(self, key)
             _require(type(value) in (int, float) and math.isfinite(value) and value > 0,
                      key + " must be finite and positive")
+
+
+def _controls_unchanged(req):
+    """Only an absent check or an exact True permits post-executor Git."""
+    try:
+        return req.controls_unchanged is None or req.controls_unchanged() is True
+    except Exception:
+        return False
 
 
 def validate_run_result(d, *, run_dir=None):
@@ -512,6 +530,7 @@ class Adapter(ABC):
             return [name for name in files if not (
                 root / name == directory or directory in (root / name).parents)]
 
+        controls_ok = True
         before_head = gitutil.head(req.workdir)
         before_dirty = repository_files(gitutil.dirty(req.workdir))
         before_fingerprints = gitutil.fingerprints(req.workdir, before_dirty)
@@ -565,6 +584,7 @@ class Adapter(ABC):
                 observed = proc.run(argv, cwd=str(req.workdir), env=self._environment(),
                     timeout_s=req.timeout_s, stall_s=req.stall_s, on_line=on_line,
                     cancel_event=cancel_event, kill_grace_s=self._kill_grace_s)
+                controls_ok = _controls_unchanged(req)
             finally:
                 with self._lock:
                     del self._active[req.run_id]
@@ -584,7 +604,13 @@ class Adapter(ABC):
                 # T61: a line over the output cap was cut (its event is lost or raw); the
                 # run never counts as a clean completion for acceptance.
                 warnings.append("output_capped")
-        after = gitutil.changed_since(req.workdir, before_head, before_dirty, before_fingerprints)
+        if controls_ok:
+            after = gitutil.changed_since(req.workdir, before_head, before_dirty, before_fingerprints)
+        else:
+            status = "failed"
+            warnings.append("git_controls_changed")
+            # HEAD and paths are unobserved: never query the changed checkout.
+            after = {"head": None, "diff_files": [], "untracked": []}
         after["diff_files"] = repository_files(after["diff_files"])
         after["untracked"] = repository_files(after["untracked"])
         if before_head != after["head"]:

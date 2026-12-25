@@ -13,7 +13,7 @@ import threading
 
 from orcexe import envfilter, gitutil, proc, redact
 from orcexe.adapters.base import (Adapter, RunRequest, _ARTIFACTS, _USAGE,
-    _collect_final_redaction_warnings, _redact_final, _require, reserve_attempt,
+    _collect_final_redaction_warnings, _controls_unchanged, _redact_final, _require, reserve_attempt,
     safe_append_jsonl, safe_write_json, safe_write_text, validate_run_result)
 
 
@@ -173,6 +173,7 @@ class GeminiAdapter(Adapter):
             return [name for name in files if not (
                 root / name == directory or directory in (root / name).parents)]
 
+        controls_ok = True
         before_head = gitutil.head(req.workdir)
         before_dirty = repository_files(gitutil.dirty(req.workdir))
         fingerprints = gitutil.fingerprints(req.workdir, before_dirty)
@@ -256,6 +257,7 @@ class GeminiAdapter(Adapter):
                     on_line=receive, max_line_bytes=_LIMIT, timeout_s=req.timeout_s,
                     stall_s=req.stall_s, cancel_event=cancel_event,
                     kill_grace_s=self._kill_grace_s)
+                controls_ok = _controls_unchanged(req)
             finally:
                 with self._lock:
                     del self._active[req.run_id]
@@ -282,7 +284,13 @@ class GeminiAdapter(Adapter):
             if observed.truncated_lines:
                 warnings.append('output_capped')
 
-        after = gitutil.changed_since(req.workdir, before_head, before_dirty, fingerprints)
+        if controls_ok:
+            after = gitutil.changed_since(req.workdir, before_head, before_dirty, fingerprints)
+        else:
+            status = "failed"
+            warnings.append("git_controls_changed")
+            # HEAD and paths are unobserved: never query the changed checkout.
+            after = {"head": None, "diff_files": [], "untracked": []}
         after['diff_files'] = repository_files(after['diff_files'])
         after['untracked'] = repository_files(after['untracked'])
         if before_head != after['head']:
