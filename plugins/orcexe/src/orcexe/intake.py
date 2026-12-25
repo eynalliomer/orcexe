@@ -125,13 +125,19 @@ def repository_root(repo, deadline=None):
     return Path(os.fsdecode(root.rstrip(b'\n')))
 
 
-def prose(text):
+LINE_SEPARATORS = '\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029'
+_LINE_BREAK = re.compile(r'\r\n|[' + LINE_SEPARATORS + ']')
+
+
+def prose(text, keep_lines=False):
     """Remove terminal escapes and invisible/control text before rendering."""
     text = re.sub(r'(?:\x1b\]|\x9d).*?(?:\x07|\x1b\\|\x9c|$)', '', text, flags=re.S)
     text = re.sub(r'(?:\x1b[P^_X]|[\x90\x98\x9e\x9f]).*?(?:\x1b\\|\x9c|$)', '', text, flags=re.S)
     text = re.sub(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]', '', text)
     text = re.sub(r'\x1b[ -/]*[0-~]', '', text)
-    return ''.join(c for c in text if not _invisible(c))
+    text = _LINE_BREAK.sub('\n' if keep_lines else ' ', text)
+    text = text.replace('\t', ' ').replace('\x1f', ' ')
+    return ''.join(c for c in text if (keep_lines and c == '\n') or not _invisible(c))
 
 
 def _invisible(c):

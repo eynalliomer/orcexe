@@ -181,10 +181,10 @@ def unsafe_glob(pattern):
 
 def clean_tasks(tasks, clean):
     for task in tasks:
-        task['goal'] = clean(task['goal'])
+        task['goal'] = clean(task['goal'].strip(intake.LINE_SEPARATORS))
         task['done'] = [clean(v) for v in task['done']]
         # Redaction must never turn an unsafe glob into a different allowed scope.
-        patterns = task['files']['allow']
+        patterns = [p.strip(intake.LINE_SEPARATORS + '\t\x1f') for p in task['files']['allow']]
         if any(unsafe_glob(p) for p in patterns):
             task['files']['allow'] = ['']
         else:
@@ -539,7 +539,7 @@ def status_text(plan):
 
 def render(plan):
     def cell(text):
-        return mapping.escape(str(text)).replace('|', '&#124;')
+        return mapping.escape(str(text).replace('\n', ' ')).replace('|', '&#124;')
 
     def lane_basis(basis):
         if basis.startswith('cli:risk_map:'):
@@ -737,7 +737,7 @@ def validate_approval(plan, directory, repo, head):
             raise ValueError('plan_tampered')
         u1, quality, docs = intake.scan(repo)[1], slop.scan(repo)[1], history.scan(repo)[1]
         resolver = mapping.Evidence(repo, head, u1, quality, docs['u2'], docs['u3'])
-        clean = mapping.cleaner(resolver)
+        clean = _plan_cleaner(resolver)
         if clean_tasks(json.loads(json.dumps(tasks)), clean) != tasks:
             raise ValueError('plan_tampered')
         for task in tasks:
@@ -960,13 +960,13 @@ def _decision(directory, repo, head, args):
 
 
 def _plan_cleaner(resolver):
-    """Match mapping.cleaner, preserving full goals and completion questions."""
+    """Preserve complete fields and line boundaries for deterministic risk rules."""
     _, raw = resolver.git('log', '--all', '--format=%an%x00%ae%x00%cn%x00%ce', '-z', resolver.head)
     identities = sorted({v.decode('utf-8', 'replace').strip() for v in raw.split(b'\0') if v.strip()},
                         key=lambda s: -len(s))
 
     def clean(text):
-        return history._clean(intake.prose(text), identities)
+        return mapping._clean_lines(text, identities)
     return clean
 
 

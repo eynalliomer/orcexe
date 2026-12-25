@@ -20,6 +20,24 @@ from orcexe import cli, intake, proc, verify
 
 
 class CleanTests(TestCase):
+    def test_prose_preserves_separator_boundaries_and_is_stable(self):
+        separators = ('\r\n', '\r', '\n', '\v', '\f', '\x1c', '\x1d', '\x1e',
+                      '\x85', '\u2028', '\u2029')
+        for separator in separators:
+            text = 'First' + separator + 'second'
+            with self.subTest(separator=repr(separator)):
+                self.assertEqual(intake.prose(text), 'First second')
+                lines = intake.prose(text, keep_lines=True)
+                self.assertEqual(lines, 'First\nsecond')
+                self.assertEqual(intake.prose(lines, keep_lines=True), lines)
+                self.assertEqual(intake.prose(intake.prose(text)), 'First second')
+        text = '\tFirst\x1fsecond\x00\u200b\u202e\x7f'
+        self.assertEqual(intake.prose(text), ' First second')
+        self.assertEqual(intake.prose(text, keep_lines=True), ' First second')
+        escaped = 'First\x1b]0;hidden\nline\x07\x1b[31m\r\nsecond\x1b[0m'
+        self.assertEqual(intake.prose(escaped), 'First second')
+        self.assertEqual(intake.prose(escaped, keep_lines=True), 'First\nsecond')
+
     def test_code_at_predicate_is_importable_and_checks_context(self):
         from orcexe.intake import _code_at
 

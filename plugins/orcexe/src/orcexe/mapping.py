@@ -312,12 +312,31 @@ class Evidence:
         return False
 
 
+_FIELD_BOUNDARIES = re.compile(r'\r\n|[' + intake.LINE_SEPARATORS + '\t\x1f]')
+
+
+def _clean_lines(text, identities):
+    """Keep line boundaries, failing closed if another view redacts differently."""
+    lines = history._clean(intake.prose(text, keep_lines=True), identities)
+    compact = ''.join(lines.split())
+    # Check both inputs: removing controls or redacting spans can change which
+    # labels and values are adjacent. Clean each complete field, never per line.
+    for source in (text, lines):
+        if _FIELD_BOUNDARIES.search(source):
+            for replacement in (' ', ''):
+                view = _FIELD_BOUNDARIES.sub(replacement, source)
+                view = history._clean(intake.prose(view), identities)
+                if ''.join(view.split()) != compact:
+                    return '[REDACTED:secret]'
+    return lines
+
+
 def cleaner(resolver):
     _, raw = resolver.git('log', '--all', '--format=%an%x00%ae%x00%cn%x00%ce', '-z', resolver.head)
     identities = sorted({v.decode('utf-8', 'replace').strip() for v in raw.split(b'\0') if v.strip()}, key=lambda s: -len(s))
 
     def clean(text):
-        return history._clean(intake.prose(text), identities)[:TEXT_CAP]
+        return _clean_lines(text, identities).replace('\n', ' ')[:TEXT_CAP]
     return clean
 
 

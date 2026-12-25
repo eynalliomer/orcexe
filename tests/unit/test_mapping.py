@@ -8,13 +8,40 @@ import signal
 import subprocess
 from pathlib import Path
 import sys
-from unittest import mock
+from unittest import TestCase, mock
 
 from tests.unit.test_gitutil import GitFixture, ROOT
 from tests.unit._timing import scaled
 from orcexe import cli, fsio, globs, history, intake, mapping, route, run, slop
 
 FAKES = ROOT / 'tests/fixtures/fake-cli'
+
+
+class CleanerTests(TestCase):
+    def test_mapping_cleaner_fails_closed_before_flattening_and_is_stable(self):
+        resolver = mock.Mock(head='head')
+        resolver.git.return_value = (0, b'')
+        clean = mapping.cleaner(resolver)
+        label = ''.join(('pass', 'word'))
+        value = ''.join(('Example', 'Value', '42'))
+        provider = ''.join(('gh', 'p_', 'aB7c' * 9))
+        for separator in ('\r\n', '\r', '\n', '\v', '\f', '\x1c', '\x1d', '\x1e',
+                          '\x85', '\u2028', '\u2029', '\t', '\x1f'):
+            with self.subTest(separator=repr(separator)):
+                ordinary = 'First sentence' + separator + 'Second sentence'
+                self.assertEqual(clean(ordinary), 'First sentence Second sentence')
+                self.assertEqual(clean(clean(ordinary)), clean(ordinary))
+                for text in (label + ':' + separator + '\n' + value,
+                             label + '=' + value[:7] + separator + '\n' + value[7:],
+                             provider[:12] + separator + provider[12:]):
+                    self.assertEqual(clean(text), '[REDACTED:secret]')
+                    self.assertEqual(clean(clean(text)), '[REDACTED:secret]')
+        # Horizontal boundaries can already be fully covered by assignment
+        # redaction; equal views must keep that cleaned field unchanged.
+        for separator in ('\t', '\x1f'):
+            text = label + '=' + value[:7] + separator + value[7:]
+            self.assertEqual(clean(text), label + '=[REDACTED:assignment]')
+            self.assertEqual(clean(clean(text)), clean(text))
 
 
 def manager(evidence='file:src/app.py:1'):
@@ -726,7 +753,7 @@ class MappingTests(MappingFixture):
             code, out, err = self.invoke()
         self.assertEqual((code, err), (0, ''))
         prose = json.loads(out)['architecture']['summary']
-        self.assertEqual(prose, 'Safe red.')
+        self.assertEqual(prose, 'Safe red   .')
         reports = out + ''.join((self.main / '.orcexe' / name).read_text()
                                for name in ('project-map.json', 'project-map.md', 'history.md', 'direction.md'))
         for token in ('OSC_PRIVATE', 'DCS_PRIVATE', '\\u001b', '\\u0000', '\\u0085', '\\u202e', '\u202e', '\u2066', '\u200b', '\x1b'):

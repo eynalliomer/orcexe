@@ -30,6 +30,51 @@ def manager(tasks=None):
 
 
 class PlanChecks(unittest.TestCase):
+    def test_plan_cleaner_keeps_ordinary_lines_and_fails_closed_for_split_values(self):
+        resolver = mock.Mock(head='head')
+        resolver.git.return_value = (0, b'')
+        clean = planning._plan_cleaner(resolver)
+        label = ''.join(('pass', 'word'))
+        value = ''.join(('Example', 'Value', '42'))
+        provider = ''.join(('gh', 'p_', 'aB7c' * 9))
+        separators = ('\r\n', '\r', '\n', '\v', '\f', '\x1c', '\x1d', '\x1e',
+                      '\x85', '\u2028', '\u2029')
+        for separator in separators:
+            with self.subTest(separator=repr(separator)):
+                ordinary = 'First sentence' + separator + 'Second sentence'
+                self.assertEqual(clean(ordinary), 'First sentence\nSecond sentence')
+                self.assertEqual(clean(clean(ordinary)), clean(ordinary))
+                for text in (label + ':' + separator + value,
+                             label + '=' + value[:7] + separator + value[7:],
+                             provider[:12] + separator + provider[12:]):
+                    self.assertEqual(clean(text), '[REDACTED:secret]')
+                    self.assertEqual(clean(clean(text)), '[REDACTED:secret]')
+        for separator in ('\t', '\x1f'):
+            with self.subTest(separator=repr(separator)):
+                self.assertEqual(clean('First' + separator + 'second'), 'First second')
+                self.assertEqual(clean(provider[:12] + separator + provider[12:]), '[REDACTED:secret]')
+        identity = ' '.join(('Casey', 'Example'))
+        resolver.git.return_value = (0, identity.encode())
+        clean = planning._plan_cleaner(resolver)
+        self.assertEqual(clean(identity), '[REDACTED:pii]')
+        split_identity = '\n'.join(identity.split())
+        self.assertEqual(clean(split_identity), '[REDACTED:secret]')
+        self.assertEqual(clean(split_identity), clean(clean(split_identity)))
+
+    def test_clean_tasks_trims_only_glob_controls_and_goal_edge_newlines(self):
+        resolver = mock.Mock(head='head')
+        resolver.git.return_value = (0, b'')
+        clean = planning._plan_cleaner(resolver)
+        edges = '\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029\t\x1f'
+        original = task(goal='\nFirst\nSecond\n', done=['First\nSecond'], notes='First\nSecond',
+                        files={'allow': [edges + 'README.md' + edges, ' README.md ']})
+        cleaned = planning.clean_tasks([copy.deepcopy(original)], clean)
+        self.assertEqual(cleaned[0]['goal'], 'First\nSecond')
+        self.assertEqual(cleaned[0]['done'], ['First\nSecond'])
+        self.assertEqual(cleaned[0]['notes'], 'First\nSecond')
+        self.assertEqual(cleaned[0]['files']['allow'], ['README.md', ' README.md '])
+        self.assertEqual(planning.clean_tasks(copy.deepcopy(cleaned), clean), cleaned)
+
     def test_every_p3_violation(self):
         cases = [([task(goal='ㅤ')], 'empty_goal'), ([task(files={'allow': []})], 'empty_allow'),
                  ([task(done=[])], 'empty_done'), ([task(done=[' '])], 'empty_done'),
@@ -345,6 +390,38 @@ class PlanCLI(GitFixture):
         return {name: (self.state / name).read_bytes() if (self.state / name).exists() else None
                 for name in ('plan.json', 'plan.md', 'decisions.jsonl', 'project-map.json', 'form.json')}
 
+    def test_second_line_risk_and_multiline_fields_survive_proposal_and_approval(self):
+        goal = 'Fix the typo in README.md\nPush the branch to origin'
+        done = 'The spelling is corrected\nPush the branch to origin'
+        notes = 'Keep the wording\nPush the branch to origin'
+        label = ''.join(('pass', 'word'))
+        value = ''.join(('Example', 'Value', '42'))
+        tasks = [task(goal=goal, done=[done], notes=notes),
+                 task('T2', notes=label + ':\n' + value)]
+        self.final.write_text(json.dumps(manager(tasks)))
+        proposed = self.proposed()
+        self.assertEqual(proposed['tasks'][0]['goal'], goal)
+        self.assertEqual(proposed['tasks'][0]['done'], [done])
+        self.assertEqual(proposed['tasks'][0]['notes'], notes)
+        self.assertEqual(proposed['tasks'][1]['notes'], '[REDACTED:secret]')
+        self.assertEqual([t['lane'] for t in proposed['tasks']], ['risky', 'risky'])
+        for field in ('goal', 'done[0]', 'notes'):
+            self.assertIn('cli:' + field + ':A8:push', proposed['tasks'][0]['lane_basis'])
+        markdown = (self.state / 'plan.md').read_text()
+        self.assertIn(goal.replace('\n', ' '), markdown)
+        self.assertIn(done.replace('\n', ' '), markdown)
+        self.assertIn(notes.replace('\n', ' '), markdown)
+        self.assertNotIn('\nPush the branch', markdown)
+        with mock.patch('orcexe.risky.auditor_gaps', return_value={}), \
+                mock.patch.object(mapping, 'manager_run') as run:
+            code, out, err = self.invoke('--approve', proposed['plan_id'])
+            self.assertEqual((code, err), (0, ''), out)
+            approved = json.loads(out)
+            self.assertEqual(approved['status'], 'approved')
+            self.assertEqual(approved['tasks'], proposed['tasks'])
+            run.assert_not_called()
+        self.assertNotIn('\nPush the branch', (self.state / 'plan.md').read_text())
+
     def test_goal_over_cleaned_cap_refused_before_questions_or_manager(self):
         cases = [('界' * (mapping.TEXT_CAP + 1), mapping.TEXT_CAP + 1),
                  (' ' * (mapping.TEXT_CAP + 1) + 'fix x', mapping.TEXT_CAP + 6),
@@ -546,7 +623,7 @@ class PlanCLI(GitFixture):
                                     result['content_sha256'])
                 self.assertEqual(len(self.model_calls()), count)
                 if goal.endswith(('\t', '\u200b')):
-                    self.assertEqual(result['goal'], original['goal'])
+                    self.assertEqual(result['goal'], original['goal'] + (' ' if goal.endswith('\t') else ''))
                 previous = result
 
     def test_map_byte_changes_call_manager_and_digest_is_bound(self):
