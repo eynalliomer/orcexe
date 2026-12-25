@@ -654,6 +654,74 @@ class ParallelRunTests(TaskFixture):
     def test_child_tamper_exception_stops_before_judging(self):
         self.assert_child_tamper('T2', raised=True)
 
+    def assert_pair_controls_stop(self, *, reported_by=None, drift_index=None):
+        execute = task._execute_attempt
+        snapshot = task.gate_lite.snapshot_controls
+        join = multiprocessing.process.BaseProcess.join
+        joined, worktrees, checked = set(), [], []
+        after_join = None
+
+        def outcome(ctx, attempt):
+            result = execute(ctx, attempt)
+            if ctx.task_id == reported_by:
+                return ctx.finish('rejected', 'git_controls_changed')
+            return result
+
+        def controls(main, wt):
+            result = snapshot(main, wt)
+            if os.getpid() == self.parent_pid:
+                if wt.path not in worktrees:
+                    worktrees.append(wt.path)
+                if after_join is not None:
+                    checked.append(wt.path)
+                    if drift_index is not None and wt.path == worktrees[drift_index]:
+                        return dict(result, **{'common/config': 'changed after execution'})
+            return result
+
+        def joined_child(child, *args, **kwargs):
+            nonlocal after_join
+            result = join(child, *args, **kwargs)
+            if child in self.children and not child.is_alive():
+                joined.add(child.pid)
+                if len(joined) == 2 and after_join is None:
+                    after_join = len(spawn.call_args_list)
+            return result
+
+        with mock.patch.object(task, '_execute_attempt', side_effect=outcome), \
+                mock.patch.object(task.gate_lite, 'snapshot_controls', side_effect=controls), \
+                mock.patch.object(multiprocessing.process.BaseProcess, 'join', new=joined_child), \
+                mock.patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as spawn:
+            result, code = self.run_pair()
+
+        self.assertIsNotNone(after_join, 'both children must be joined before checking controls')
+        main_git = [call.args[0] for call in spawn.call_args_list[after_join:]
+                    if Path(call.args[0][0]).name == 'git'
+                    and Path(call.kwargs['cwd']) == self.main]
+        self.assertEqual(main_git, [], 'Git ran in main after the paired executors joined')
+        self.assertEqual((code, result.get('reason')), (2, 'git_controls_changed'), result)
+        self.assertEqual(self.judged, [])
+        self.assertEqual([(record['state'], record['reason'])
+                          for record in planrun.task_records(self.saved, self.log()).values()],
+                         [('running', None)] * 2)
+        if drift_index is not None:
+            self.assertEqual(checked, worktrees[:drift_index + 1])
+        self.assertEqual({record['task'] for record in
+                          lease.active(self.log(), plan_id=self.saved['plan_id'])}, {'T1', 'T2'})
+        self.assertTrue(all(not child.is_alive() and child.exitcode == 0 for child in self.children))
+        self.assertFalse((self.main / '.orcexe/do.lock').exists())
+
+    def test_first_child_controls_result_stops_before_main_git(self):
+        self.assert_pair_controls_stop(reported_by='T1')
+
+    def test_second_child_controls_result_stops_before_main_git(self):
+        self.assert_pair_controls_stop(reported_by='T2')
+
+    def test_first_worktree_controls_drift_stops_before_main_git(self):
+        self.assert_pair_controls_stop(drift_index=0)
+
+    def test_second_worktree_controls_drift_stops_before_main_git(self):
+        self.assert_pair_controls_stop(drift_index=1)
+
     def test_guard_detects_foreign_run_file_and_stops_before_judging(self):
         self.mode = 'foreign-run-file'
         result, code = self.run_pair()

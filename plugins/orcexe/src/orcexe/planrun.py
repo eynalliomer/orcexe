@@ -698,6 +698,7 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
     from orcexe import task
     contexts, leases, children, pipes, outcomes = [], [], [], [], {}
     handlers, active, stopping = {}, None, False
+    controls_changed = False
 
     def interrupted(signum, frame):
         if stopping:
@@ -835,6 +836,12 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
             if process.is_alive() or process.exitcode != 0:
                 raise RuntimeError('executor_child_failed')
         runguard.check_marker(main)
+        if (any(outcome is not None and outcome[1] == 'git_controls_changed'
+                for outcome in outcomes.values())
+                or any(task.gate_lite.snapshot_controls(main, ctx.wt) != ctx.controls
+                       for ctx in contexts)):
+            controls_changed = True
+            raise ValueError('git_controls_changed')
         for ctx in contexts:
             if ctx.main_snapshot() != ctx.main_before:
                 raise ValueError('main_repository_changed')
@@ -905,14 +912,17 @@ def _run_pair(main, plan, log, candidates, *, resume, budget, load_max, load_pro
         for connection in pipes:
             connection.close()
         try:
-            with ExitStack() as cleanup:
-                for token in leases:
-                    cleanup.callback(lease.release, log, token, plan_id=plan['plan_id'])
-                for ctx in contexts:
-                    cleanup.callback(task._close_task, ctx)
-                for ctx in contexts:
-                    if ctx.frozen and ctx.state not in FINAL:
-                        ctx.finish('interrupted', 'budget' if budget is not None and budget.reason else 'cancelled')
+            # Ledger writes and worktree cleanup invoke Git too. Preserve the
+            # tasks and let their leases expire when execution controls changed.
+            if not controls_changed:
+                with ExitStack() as cleanup:
+                    for token in leases:
+                        cleanup.callback(lease.release, log, token, plan_id=plan['plan_id'])
+                    for ctx in contexts:
+                        cleanup.callback(task._close_task, ctx)
+                    for ctx in contexts:
+                        if ctx.frozen and ctx.state not in FINAL:
+                            ctx.finish('interrupted', 'budget' if budget is not None and budget.reason else 'cancelled')
         except (OSError, ValueError, ledger.LedgerError):
             # Try every cleanup callback, but keep the original stop verdict,
             # especially state_tampered when the ledger itself is no longer writable.
